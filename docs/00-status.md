@@ -74,7 +74,7 @@
 | 真机刷入与启动 | 0.5.1 没有刷进 onyx；`/data` 解密、MTP、WLAN、触摸都要重新跑一遍 |
 | 一键 Root | 镜像内资产与 **boot 离线打补丁**已校验（见 [`08-root.md`](08-root.md) 第 7 节）：2026-12-02 从官方全量包 `OS4.0.2.0.XOLCNXM` 的 payload 抽出 onyx `boot.img`（100,663,296 B，sha256 `1e87310b…`，kernel 36,801,024 B / Linux 6.6.118-android15），`kptools` 0xe00 `-d/-p/-u` 通过；**未验证**：写入真机 boot、重启后系统能否起来、superkey 与 `/data/app` 安装；`init_boot` 仍是 `State::Unsupported`（`kernel_size=0`） |
 | 浏览器 | 运行时首次下载（52,805,378 字节）与 WPE 渲染、触摸坐标映射都没点过 |
-| 系统更新 | 官方卡刷包接口、`mirom.ezbox.idv.tw` 回退、自定义源三种路径都没有设备上跑过 |
+| 系统更新 | 2026-12-02 用与 `official.rs` 相同的解析逻辑对线上 `mirom.ezbox.idv.tw/phone/onyx/` 实测：大陆稳定版「卡刷包」块能解析出 bigota 的 `onyx-ota_full-OS4.0.4.0.XOLCNXM-user-17.0-0343091c69.zip`（MD5 `0343091c6993f187980ce0a96d0402e3`）；官方更新接口 `update.miui.com`、自定义源、设备端下载安装仍未跑过 |
 | 安装页 | 后台刷入、顶部常驻进度条、滚动日志、刷入期间禁用关机/重启只在代码层走通 |
 | CI | 工作流文件已写好但未推送到 GitHub（token 缺 `workflow` scope），GitHub Actions 不会运行；也从未端到端执行 |
 | GPU | 渲染后端在设备上的表现未测 |
@@ -218,7 +218,7 @@
 - [ ] 真机刷入：`/data` 自动打开 / user 0 CE / WLAN / 触摸 / MTP（0.5.1 **未做**）
 - [ ] 一键 Root 真机验证（boot 打补丁、原 boot 备份、`/data/app` 安装）
 - [ ] 浏览器运行时下载与渲染
-- [ ] 系统更新三条路径（官方 / 回退索引 / 自定义源）
+- [ ] 系统更新三条路径（官方接口 / 回退索引 / 自定义源；回退索引解析已离线核对）
 - [x] `SHA256SUMS` 已按新产物重生成（`3e98fa57…` / `ce538507…`）
 - [x] `v0.5.1-onyx.1` tag 与 release（已发布）
 - [ ] AVB 2.0（明确不测试）
