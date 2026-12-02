@@ -1,6 +1,6 @@
 # 一键 Root（SukiSU Nova + KernelPatch）
 
-> 状态：**现行**（实现已随镜像构建，**未在真机验证**）
+> 状态：**现行**（实现已随镜像构建，镜像级离线校验通过；**未在真机验证**）
 > 对应版本：`v0.5.1-onyx.1`
 > 相关：补丁 `0008-root`（后端 `crates/skyward/src/root.rs`）、补丁 `0006-ui`（页面）
 
@@ -65,14 +65,16 @@
 ## 6. 回滚
 
 1. 页面：「Root」→「移除 Root（恢复原 boot）」，会从备份把原 boot 写回当前槽位，然后重启；
-2. fastboot：`fastboot flash boot <原厂 boot.img>`——原厂 boot 在官方全量包里，先解包拿到当前槽位对应的 `boot.img`，别用别的机型 / 别的底包的；
+2. fastboot：`fastboot flash boot <原厂 boot.img>`——原厂 boot 在官方全量包里；本机已抽出 `OS4.0.2.0.XOLCNXM` 的 `D:\dsh-workspace\tmp\onyx-boot\boot.img`（sha256 `1e87310b…`），别用别的机型 / 别的底包的；
 3. 不想动 boot：至少去 `/data/app` 卸载管理器、在管理器里取消授权，但 KernelPatch 段仍在 boot 里。
 
 ## 7. 未验证 / 已知限制
 
+- **onyx 官方 boot.img 离线打补丁已通过**（2026-12-02）：从官方全量包 `OS4.0.2.0.XOLCNXM` 的 payload 抽出 `boot.img`，100,663,296 B，sha256 `1e87310bc9b29f29a529e195fa093dde173e2136dd4f82c7ec006b65a2667257`，header v4，kernel 36,801,024 B（Linux 6.6.118-android15）。`kptools -d` 读到 kallsyms（token table `0x014c67c0`）；`-p -i boot.img -k assets/root/kpimg -s …` 成功，kernel 变为 37,097,072 B，AVB footer 保留（`image_size=36,823,040`、`vbmeta_size=2,368`、preserved at `37,117,952`）；`unpack` + `-u` 还原 36,801,024 B，仅 44 B 差异（偏移 15,400,428–15,404,469，与 K70 的 32 B 同类残留）。
+
 - **镜像内 root 资产已逐一核对**（2026-12-02，两张已发布镜像）：`skyward/kptools` 248,616 B（sha256 `f5264c91…`，模式 100644，运行时由 `ensure_executable` 补 x 位）、`skyward/kpimg` 294,384 B（首 8 字节 `KP1158\0\0`，与 `root.rs` 的 `KP_MAGIC` 一致）、`skyward/sukisu-nova.apk` 12,016,450 B / sha256 `1202adb8…ac85`（与 `MANAGER_APK_LEN` / `MANAGER_APK_SHA256` 一致）；`plan()` 的 `missing_tools()` 只查文件存在性，APK 的长度与哈希是在写入 `/data/app` 时校验的。
 
-- **没有在 onyx 上真正打过 boot 补丁**：页面三档状态、进度阶段、完成文案都只在代码里，没上机点过；K70 上对 `init_boot` 做的 Unsolicited 校验返回 `State::Unsupported`（`reason` 里 `kernel_size=0`），那只说明「不支持」分支能报出来，**不能**套到 onyx 的 boot 布局上；
+- **没有在 onyx 真机上写过 boot 补丁**：页面三档状态、进度阶段、完成文案只在代码里；离线 `kptools` 校验只能证明补丁本身能打、能还原，不能证明 recovery 写完 boot 后系统能起来；
 - `/cache/skyward/root` 这条回退路径没在「`/data` 未解密」的真实场景里跑过；
 - SukiSU Nova 管理器装上后能否正常打开、能否拿到 root 授权，未验证；
 - 「移除 Root（恢复原 boot）」未验证（没有打过补丁，也就没有备份可恢复）；

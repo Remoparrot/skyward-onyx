@@ -72,7 +72,7 @@
 | 项 | 为什么未验证 |
 | --- | --- |
 | 真机刷入与启动 | 0.5.1 没有刷进 onyx；`/data` 解密、MTP、WLAN、触摸都要重新跑一遍 |
-| 一键 Root | boot 打补丁、原 boot 备份、superkey、`/data/app` 安装管理器都没上机；`init_boot` 的 Unsolicited 校验是 `State::Unsupported`（reason `kernel_size=0`），boot 路径要真机确认 |
+| 一键 Root | 镜像内资产与 **boot 离线打补丁**已校验（见 [`08-root.md`](08-root.md) 第 7 节）：2026-12-02 从官方全量包 `OS4.0.2.0.XOLCNXM` 的 payload 抽出 onyx `boot.img`（100,663,296 B，sha256 `1e87310b…`，kernel 36,801,024 B / Linux 6.6.118-android15），`kptools` 0xe00 `-d/-p/-u` 通过；**未验证**：写入真机 boot、重启后系统能否起来、superkey 与 `/data/app` 安装；`init_boot` 仍是 `State::Unsupported`（`kernel_size=0`） |
 | 浏览器 | 运行时首次下载（52,805,378 字节）与 WPE 渲染、触摸坐标映射都没点过 |
 | 系统更新 | 官方卡刷包接口、`mirom.ezbox.idv.tw` 回退、自定义源三种路径都没有设备上跑过 |
 | 安装页 | 后台刷入、顶部常驻进度条、滚动日志、刷入期间禁用关机/重启只在代码层走通 |
@@ -209,7 +209,8 @@
 - [x] 镜像大小 104,857,600
 - [x] 镜像 SHA-256 与构建记录一致（`3e98fa57…d637`）
 - [x] ramdisk 62,952,659 字节；解包后 `system/bin/recovery`、`skyward/system-init`、`skyward/device.toml`、`skyward/kptools`、`skyward/kpimg`、`skyward/sukisu-nova.apk` 都在
-- [x] `assets/root/` 三件与 `[root]` 配置里的长度 / 哈希一致（`sukisu-nova.apk` 12,016,450 字节 · `1202adb8…ac85`）
+- [x] `assets/root/` 三件与镜像内实际内容、`root.rs` 常量一致（长度/哈希不是配置项；`sukisu-nova.apk` 12,016,450 字节 · `1202adb8…ac85`）
+- [x] 一键 Root 镜像级离线校验（onyx 官方包 `boot.img` 上 `kptools -d/-p/-u` 通过）
 - [x] 原厂 recovery 的 sha256 与配置 `[stock] recovery` 一致（`ce538507…`）
 - [x] 9 个补丁可顺序应用到 `43ec6da`，`upstream.lock` 与之对应
 - [x] `docs/07-changelog.md` 顶部已记录本版

@@ -47,7 +47,7 @@
 | 从本地 recovery.img 刷入 | ✅ | 同一页把 `/sdcard/Download/recovery.img` 校验后写入 recovery 分区，不需要网络；onyx.2 → onyx.3 实测 |
 | 系统更新（官方卡刷包） | ⚠️ | 默认按机型读小米官方卡刷包（官方更新接口，失败回退 `mirom.ezbox.idv.tw` 索引）；支持自定义下载源（`/data/skyward/update-source.txt`，`/data` 未解密时用 `/cache/skyward/update-source.txt`），下载完整包后直接进安装；**未联网 / 未上机验证** |
 | 安装页 | ⚠️ | 刷入中可退出页面转后台继续；屏幕顶部常驻进度条（点击回到对应页面）；进度卡下滚动日志（`update_engine` 日志优先）；刷入期间禁用关机 / 重启 / 切系统；**未真机验证** |
-| 一键 Root（SukiSU Nova + KernelPatch） | ⚠️ | 安装页二级界面「Root」：recovery 内用 `kptools` 给当前槽位 boot 打 KernelPatch、备份原 boot、生成 superkey，并把 SukiSU Nova 管理器装到 `/data/app`；可无损移除。**未真机验证**。用法见 [`docs/08-root.md`](docs/08-root.md) |
+| 一键 Root（SukiSU Nova + KernelPatch） | ⚠️ | 安装页二级界面「Root」：recovery 内用 `kptools` 给当前槽位 boot 打 KernelPatch、备份原 boot、生成 superkey，并把 SukiSU Nova 管理器装到 `/data/app`；可无损移除。**镜像级离线校验已通过，未真机验证**。用法见 [`docs/08-root.md`](docs/08-root.md) |
 | 浏览器 | ⚠️ | 主界面「下载」下面；WPE WebKit 运行时**首次使用时下载**（约 52.8 MB，`Remoparrot/skyward-vermeer` 的 `runtime-v1.5.6` release），跑在 uid 99090 的沙箱 worker 里；**未真机点按**，实现说明见 [`docs/browser.md`](docs/browser.md) |
 | 首页机型卡片读数 | ✅ | 机型名/底包下四列：当前槽位 / 数据分区 / 可用空间 / 电量（充电时写充电中）；读不到的项自动省略，解密完成后补上可用空间 |
 | 振动 | ✅ | AW8697（`awinic_haptic`，i2c 5-005a）的 `activate` / `duration` / `gain`；设置页滑杆与触摸反馈走同一路径 |
@@ -243,7 +243,7 @@ out/                          本地构建输出（ignored）
 ## 已知问题（摘要）
 
 - **0.5.1 尚未真机刷入**：镜像 104,857,600 字节、SHA-256 `3e98fa57…d637`，只做了编译与镜像结构校验；刷前留好原厂 recovery（`recovery-stock-OS4.0.2.0.XOLCNXM.img`）。
-- **一键 Root 未上机**：boot 打补丁、备份与 `/data/app` 安装都只在代码层面走通；`init_boot` 的 Unsolicited 校验是 `State::Unsupported`（reason `kernel_size=0`），boot 路径要真机验证。
+- **一键 Root 未上真机**：boot 打补丁已在 onyx 官方 `boot.img`（从 `OS4.0.2.0.XOLCNXM` 全量包 payload 抽出）上离线走通（`kptools -d/-p/-u`，见 [`docs/08-root.md`](docs/08-root.md) 第 7 节）；真机写入、重启与 `/data/app` 安装未验证；`init_boot` 的 Unsolicited 校验是 `State::Unsupported`（reason `kernel_size=0`）。
 - **浏览器与系统更新未上机**：浏览器运行时（52,805,378 B）首次使用才下载；官方卡刷包接口与自定义源都没在设备上跑过。
 - **CI 未端到端跑通**：本机没有 GitHub Actions 执行记录，发布目前靠本地构建（见 [CI](docs/09-ci.md)）。
 - **停 recovery 服务会重启整机**：不要 `setprop ctl.stop recovery`。
