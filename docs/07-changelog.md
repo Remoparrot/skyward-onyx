@@ -13,12 +13,13 @@
 | 项 | 值 |
 | --- | --- |
 | 镜像 | `out/skyward-v0.5.1-onyx.4-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
-| SHA-256 | `7ad6077a608c7efb1b8031a337fe6a1eceea10ef7dec85c06e0d467b797d9dd8` |
-| ramdisk | 62,982,682 字节（LZ4） |
+| SHA-256 | `1da231b94927137849050204601af8923cc6858c86eb0c47a09d67d5d4d82b48` |
+| ramdisk | 62,984,426 字节（LZ4） |
 | 内含 skyward | 11,806,304 字节 · `f214e60f9b7530a011aef8d659fb363773d4e9784166535675dc47626a80eba8` |
 | 内含 system-init | 1,037,928 字节 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
 | 真机 | ⏳ 未上机：K70 于 22:12 掉电离线，本版只做了构建与镜像结构校验 |
 
+- **onyx Wi-Fi 打包修复**：onyx 的 `[wlan] preload = "/skyward/wpa-aidl-shim.so"` 依赖的 shim 之前没被 `--extra` 打进镜像，wpa_supplicant 起不来、Wi-Fi 打不开；本版打包已带上（5,312 B，镜像内 `skyward/wpa-aidl-shim.so`）。
 - **浏览器下载列表**：引擎上报的下载现在显示在浏览器页底部浮层（最新两条：文件名、进度、已下载/总大小），还在下载的可点「取消」，取消请求经 `Out::CancelDownload` 交给 worker。
 - **浏览器日志**：runtime 解包、引擎启动与失败、每个下载的结束都写 `/sdcard/Skyward/browser.log`（同时写内核日志），对齐 fuxi 版行为，便于现场排障。
 - **键盘长按删除**：删除键按住 ≥500ms 松手会清空当前输入框（短按仍只删一个字符），覆盖搜索、解密、锁屏、改名、WLAN、下载、浏览器地址、自定义源等所有输入页；实现在 `Touch::Up` 按 `Drag::Press.at` 计时，新增 `Action::ClearTyping`。

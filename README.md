@@ -16,8 +16,8 @@
 | --- | --- |
 | 版本 | `v0.5.1-onyx.4`（显示在「关于本机」与 `dmesg`） |
 | 镜像 | `recovery.img` · **104,857,600 字节**（整分区） |
-| SHA-256 | `7ad6077a608c7efb1b8031a337fe6a1eceea10ef7dec85c06e0d467b797d9dd8` |
-| ramdisk | 62,982,682 字节（LZ4） |
+| SHA-256 | `1da231b94927137849050204601af8923cc6858c86eb0c47a09d67d5d4d82b48` |
+| ramdisk | 62,984,426 字节（LZ4） |
 | 内含 skyward | 11,806,304 字节 · `f214e60f9b7530a011aef8d659fb363773d4e9784166535675dc47626a80eba8` |
 | 内含 system-init | 1,037,928 字节 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
 | 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
