@@ -90,4 +90,4 @@
 - **有 init_boot**（K70、Turbo 4 Pro 都有）：走 KernelSU LKM。备份 `init_boot-<slot>.img.bak` → 从 `/skyward/sukisu-nova.apk` 解出 `lib/arm64-v8a/liblaapkjdiji.so`（即 ksud 3.0.0）→ `ksud boot-patch --boot <备份> --partition init_boot --out <目录> --out-name init_boot.img` → 校验输出大小等于分区、header 可读、ramdisk 含 `kernelsu.ko` → 写回 `init_boot_<slot>` 并回读比对 → 失败自动写回备份；管理器照旧装进 `/data/app`。
 - **没有 init_boot**：保留原 KernelPatch 路径（kptools + kpimg + superkey，改 `boot`）。
 
-K70 真机结果：recovery 写入成功，重启后 SukiSU Nova 显示 LKM / 工作中、ksud 以 root 运行；应用通过 `/system/bin/su` 申请 root 的授权链路（allowlist / su_compat）仍在验证，尚未闭环。onyx 未上机。
+K70 真机结果：recovery 写入成功，重启后 SukiSU Nova 显示 LKM / 工作中、ksud 以 root 运行；应用通过 `/system/bin/su` 申请 root 的授权链路已在 K70 上闭环（探针 APK 实测 `uid=0(root) … context=u:r:ksu:s0`）；onyx 未上机。

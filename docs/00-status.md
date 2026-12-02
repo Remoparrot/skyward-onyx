@@ -73,7 +73,7 @@
 | 项 | 为什么未验证 |
 | --- | --- |
 | 真机刷入与启动 | 0.5.1 没有刷进 onyx；`/data` 解密、MTP、WLAN、触摸都要重新跑一遍 |
-| 一键 Root | 镜像内资产与 **boot 离线打补丁**已校验（见 [`08-root.md`](08-root.md) 第 7 节）：2026-12-02 从官方全量包 `OS4.0.2.0.XOLCNXM` 的 payload 抽出 onyx `boot.img`（100,663,296 B，sha256 `1e87310b…`，kernel 36,801,024 B / Linux 6.6.118-android15），`kptools` 0xe00 `-d/-p/-u` 通过；**未验证**：写入真机 boot、重启后系统能否起来、superkey 与 `/data/app` 安装；`init_boot` 仍是 `State::Unsupported`（`kernel_size=0`） |
+| 一键 Root | 镜像内资产与 **boot 离线打补丁**已校验（见 [`08-root.md`](08-root.md) 第 7 节）：2026-12-02 从官方全量包 `OS4.0.2.0.XOLCNXM` 的 payload 抽出 onyx `boot.img`（100,663,296 B，sha256 `1e87310b…`，kernel 36,801,024 B / Linux 6.6.118-android15），`kptools` 0xe00 `-d/-p/-u` 通过；**未验证**：onyx 真机写入；K70 上同源代码的 init_boot LKM 与应用 su 授权已闭环 |
 | 浏览器 | 运行时首次下载（52,805,378 字节）与 WPE 渲染、触摸坐标映射都没点过 |
 | 系统更新 | 2026-12-02 用与 `official.rs` 相同的解析逻辑对线上 `mirom.ezbox.idv.tw/phone/onyx/` 实测：大陆稳定版「卡刷包」块能解析出 bigota 的 `onyx-ota_full-OS4.0.4.0.XOLCNXM-user-17.0-0343091c69.zip`（MD5 `0343091c6993f187980ce0a96d0402e3`）；官方更新接口 `update.miui.com`、自定义源、设备端下载安装仍未跑过 |
 | 安装页 | 后台刷入、顶部常驻进度条、滚动日志、刷入期间禁用关机/重启只在代码层走通 |
@@ -168,7 +168,7 @@
 > **0.5.1-onyx.1 已发布**（2026-12-02）：<https://github.com/Remoparrot/skyward-onyx/releases/tag/v0.5.1-onyx.1>；镜像 sha256 `3e98fa5794c21f54808b75c8c6716a7677867d823917852527fcfc3b561b6775`，`SHA256SUMS` 与 README 已同步。
 
 0. **先刷一次确认**：`fastboot flash recovery` 刷入 → 启动到解密页 → 确认 `dmesg` 版本为 `onyx 0.5.1-onyx.1`、`/data` 解密、MTP / WLAN / 触摸正常；镜像坏掉时用 `recovery-stock-OS4.0.2.0.XOLCNXM.img` 回滚。
-1. **一键 Root 真机验证**：安装页 →「Root」→ 刷入一键 Root；确认 boot 已打补丁、`/data/skyward/root` 有原 boot 与 report、superkey 只在首次生成、SukiSU Nova 出现在 `/data/app`。`init_boot` 目前是 `State::Unsupported`，boot 路径是唯一可验证路径，别在主力机上第一次试。
+1. **一键 Root 真机验证**：安装页 →「Root」→ 刷入一键 Root；确认 boot 已打补丁、`/data/skyward/root` 有原 boot 与 report、superkey 只在首次生成、SukiSU Nova 出现在 `/data/app`。`init_boot` 现在走 KernelSU LKM（K70 同源已验证），boot 路径仍保留给无 init_boot 的机型。
 2. **浏览器**：首次进入「浏览器」页观察运行时下载（52,805,378 字节，`runtime-v1.5.6`）、解包与 WPE 渲染；确认沙箱 uid 99090 与触摸坐标（`/3` 映射）。
 3. **系统更新**：分别测官方卡刷包（默认）、`mirom.ezbox.idv.tw` 回退、自定义源（`/data/skyward/update-source.txt`、`/cache/skyward/update-source.txt`）三条路径；注意下载完会直接进安装。
 4. **安装页**：整包刷入时退出页面看后台是否继续、顶部进度条能否点回、日志是否优先出 `update_engine`；确认 Verifying / Finishing 阶段不再显示 100%，100% 只在结束时出现。
