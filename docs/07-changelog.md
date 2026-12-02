@@ -44,7 +44,7 @@
 
 ### 已知问题
 
-- 仓库里的 `out/` 与 `SHA256SUMS` 仍是 0.3.1 系列产物，0.5.1 的镜像只在构建机 `tmp/synctest/out/`。
+- 仓库里的 `SHA256SUMS` 已更新到 0.5.1；镜像已随 `v0.5.1-onyx.1` 发布（构建机 `tmp/synctest/out/` 与本地产物同哈希）。
 - ramdisk 的 cpio 条目数未重新统计；内含 `skyward` / `system-init` 的大小与哈希在 onyx 上未单独记录（与 vermeer 同源）。
 - 浏览器运行时的 release 挂在 `Remoparrot/skyward-vermeer`（不是 onyx 仓库），onyx 也从那里下载——改地址要同时改两个仓库的源码常量。
 

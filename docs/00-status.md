@@ -164,9 +164,9 @@
 
 ## 4. 当前阻塞 / 下一步
 
-> **0.5.1-onyx.1 尚未发布**（2026-12-02）：镜像 `out/skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img`，sha256 `3e98fa57…d637`，构建产物目前在构建机的 `tmp/synctest/out/`。没有 tag、没有 release、`SHA256SUMS` 未更新。
+> **0.5.1-onyx.1 已发布**（2026-12-02）：<https://github.com/Remoparrot/skyward-onyx/releases/tag/v0.5.1-onyx.1>；镜像 sha256 `3e98fa5794c21f54808b75c8c6716a7677867d823917852527fcfc3b561b6775`，`SHA256SUMS` 与 README 已同步。
 
-0. **先刷一次再谈发布**：`fastboot flash recovery` 刷入 → 启动到解密页 → 确认 `dmesg` 版本为 `onyx 0.5.1-onyx.1`、`/data` 解密、MTP / WLAN / 触摸正常；镜像坏掉时用 `recovery-stock-OS4.0.2.0.XOLCNXM.img` 回滚。
+0. **先刷一次确认**：`fastboot flash recovery` 刷入 → 启动到解密页 → 确认 `dmesg` 版本为 `onyx 0.5.1-onyx.1`、`/data` 解密、MTP / WLAN / 触摸正常；镜像坏掉时用 `recovery-stock-OS4.0.2.0.XOLCNXM.img` 回滚。
 1. **一键 Root 真机验证**：安装页 →「Root」→ 刷入一键 Root；确认 boot 已打补丁、`/data/skyward/root` 有原 boot 与 report、superkey 只在首次生成、SukiSU Nova 出现在 `/data/app`。`init_boot` 目前是 `State::Unsupported`，boot 路径是唯一可验证路径，别在主力机上第一次试。
 2. **浏览器**：首次进入「浏览器」页观察运行时下载（52,805,378 字节，`runtime-v1.5.6`）、解包与 WPE 渲染；确认沙箱 uid 99090 与触摸坐标（`/3` 映射）。
 3. **系统更新**：分别测官方卡刷包（默认）、`mirom.ezbox.idv.tw` 回退、自定义源（`/data/skyward/update-source.txt`、`/cache/skyward/update-source.txt`）三条路径；注意下载完会直接进安装。
@@ -218,6 +218,6 @@
 - [ ] 一键 Root 真机验证（boot 打补丁、原 boot 备份、`/data/app` 安装）
 - [ ] 浏览器运行时下载与渲染
 - [ ] 系统更新三条路径（官方 / 回退索引 / 自定义源）
-- [ ] `SHA256SUMS` 已按新产物重生成（当前仍是 0.3.1）
-- [ ] `v0.5.1-onyx.1` tag 与 release（未发）
+- [x] `SHA256SUMS` 已按新产物重生成（`3e98fa57…` / `ce538507…`）
+- [x] `v0.5.1-onyx.1` tag 与 release（已发布）
 - [ ] AVB 2.0（明确不测试）
