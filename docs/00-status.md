@@ -61,7 +61,7 @@
 | 项 | 证据 |
 | --- | --- |
 | 编译 | `cargo check` 对 `skyward-ui`、`skyward` 的 aarch64-linux 目标均通过（含测试目标）；`system-init` 另按 `+crt-static` 单独构建 |
-| 镜像结构 | `scripts/verify-image.sh` 通过；newc 条目、`assets/root/` 三件（kptools / kpimg / sukisu-nova.apk）、字体、`skyward/device.toml` 都在 |
+| 镜像结构 | `scripts/verify-image.sh` 通过；1,064 个 newc 条目、`assets/root/` 三件（kptools / kpimg / sukisu-nova.apk）、字体、`skyward/device.toml` 都在 |
 | 镜像哈希 | `sha256sum` 复算 = `3e98fa57…d637`，大小 104,857,600 字节 |
 | 解包一致性 | 解包出的 `system/bin/recovery` / `skyward/system-init` 与编译产物逐字节一致 |
 | 补丁与锁 | 9 个补丁（0001–0010，无 0005）按顺序应用到 `43ec6da` 无冲突；`upstream.lock` 为 `commit=43ec6da version=v0.5.1` |
@@ -208,7 +208,7 @@
 
 - [x] 镜像大小 104,857,600
 - [x] 镜像 SHA-256 与构建记录一致（`3e98fa57…d637`）
-- [x] ramdisk 62,952,659 字节；解包后 `system/bin/recovery`、`skyward/system-init`、`skyward/device.toml`、`skyward/kptools`、`skyward/kpimg`、`skyward/sukisu-nova.apk` 都在
+- [x] ramdisk 62,952,659 字节、1,064 个 cpio 条目；解包后 `system/bin/recovery`、`skyward/system-init`、`skyward/device.toml`、`skyward/kptools`、`skyward/kpimg`、`skyward/sukisu-nova.apk` 都在
 - [x] `assets/root/` 三件与镜像内实际内容、`root.rs` 常量一致（长度/哈希不是配置项；`sukisu-nova.apk` 12,016,450 字节 · `1202adb8…ac85`）
 - [x] 一键 Root 镜像级离线校验（onyx 官方包 `boot.img` 上 `kptools -d/-p/-u` 通过）
 - [x] 原厂 recovery 的 sha256 与配置 `[stock] recovery` 一致（`ce538507…`）

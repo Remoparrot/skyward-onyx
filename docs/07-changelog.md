@@ -45,7 +45,7 @@
 ### 已知问题
 
 - 仓库里的 `SHA256SUMS` 已更新到 0.5.1；镜像已随 `v0.5.1-onyx.1` 发布（构建机 `tmp/synctest/out/` 与本地产物同哈希）。
-- ramdisk 的 cpio 条目数未重新统计；内含 `skyward` / `system-init` 的大小与哈希在 onyx 上未单独记录（与 vermeer 同源）。
+- ramdisk 1,064 个 cpio 条目；内含 `system/bin/recovery` 11,766,176 字节（`033e4725…a9ef`）与 `skyward/system-init` 1,037,928 字节（`23c85777…e73`），与 vermeer 镜像内同名文件逐字节相同；
 - 浏览器运行时的 release 挂在 `Remoparrot/skyward-vermeer`（不是 onyx 仓库），onyx 也从那里下载——改地址要同时改两个仓库的源码常量。
 
 ---
