@@ -13,8 +13,8 @@
 | 项 | 值 |
 | --- | --- |
 | 镜像 | `out/skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节（产物在构建机，未进仓库） |
-| SHA-256 | `78c4436be7d64e8726bb4e241d83e54cca2860c96ac25e024880afe92e69d637` |
-| ramdisk | 62,952,206 字节（上一版 50,848,041） |
+| SHA-256 | `3e98fa5794c21f54808b75c8c6716a7677867d823917852527fcfc3b561b6775` |
+| ramdisk | 62,952,659 字节（上一版 50,848,041） |
 | 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
 | 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 9 个补丁（`0001`–`0010`，无 `0005`） |
 | 真机 | ⏳ 未刷入。`v0.5.1-onyx.1` 只做了编译与镜像结构校验 |
@@ -32,7 +32,7 @@
 
 - **补丁系列换代**：旧的 `0001-windows-host-build` … `0004-onyx-v0.3.0-wifi-ui` 全部作废，`patches/` 换成 9 个新补丁（`0001-build-toolchain`、`0002-config`、`0003-net`、`0004-install`、`0006-ui`、`0007-runtime`、`0008-root`、`0009-browser`、`0010-docs`）；`patches/README.md` 重写了每个补丁的作用。
 - **上游锁**：`upstream.lock` 从 `bd34c05`（v0.3.1）改为 `43ec6da`（v0.5.1）。补丁与 lock 必须成对更新——单独改 lock 会让 `bootstrap.sh` 把旧补丁打在新源码上。
-- **ramdisk 变大**：50,848,041 → 62,952,206 字节，主要是 `assets/root/` 三个 root 资产（`kptools` 248,616 B、`kpimg` 294,384 B、`sukisu-nova.apk` 12,016,450 B）、浏览器宿主和新的 UI 代码。
+- **ramdisk 变大**：50,848,041 → 62,952,659 字节，主要是 `assets/root/` 三个 root 资产（`kptools` 248,616 B、`kpimg` 294,384 B、`sukisu-nova.apk` 12,016,450 B）、浏览器宿主和新的 UI 代码。
 - 旧版本（0.3.1-onyx.4）仍是**最后一个在真机上验证过的版本**，出了问题可以先刷回去。
 
 ### 未验证

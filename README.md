@@ -16,8 +16,8 @@
 | --- | --- |
 | 版本 | `v0.5.1-onyx.1`（显示在「关于本机」与 `dmesg`） |
 | 镜像 | `recovery.img` · **104,857,600 字节**（整分区） |
-| SHA-256 | `78c4436be7d64e8726bb4e241d83e54cca2860c96ac25e024880afe92e69d637` |
-| ramdisk | 62,952,206 字节（LZ4） |
+| SHA-256 | `3e98fa5794c21f54808b75c8c6716a7677867d823917852527fcfc3b561b6775` |
+| ramdisk | 62,952,659 字节（LZ4） |
 | 内含 skyward | 本版未单独记录（与 vermeer 同源；镜像结构已校验） |
 | 内含 system-init | 本版未单独记录 |
 | 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
@@ -242,7 +242,7 @@ out/                          本地构建输出（ignored）
 
 ## 已知问题（摘要）
 
-- **0.5.1 尚未真机刷入**：镜像 104,857,600 字节、SHA-256 `78c4436b…d637`，只做了编译与镜像结构校验；刷前留好原厂 recovery（`recovery-stock-OS4.0.2.0.XOLCNXM.img`）。
+- **0.5.1 尚未真机刷入**：镜像 104,857,600 字节、SHA-256 `3e98fa57…d637`，只做了编译与镜像结构校验；刷前留好原厂 recovery（`recovery-stock-OS4.0.2.0.XOLCNXM.img`）。
 - **一键 Root 未上机**：boot 打补丁、备份与 `/data/app` 安装都只在代码层面走通；`init_boot` 的 Unsolicited 校验是 `State::Unsupported`（reason `kernel_size=0`），boot 路径要真机验证。
 - **浏览器与系统更新未上机**：浏览器运行时（52,805,378 B）首次使用才下载；官方卡刷包接口与自定义源都没在设备上跑过。
 - **CI 未端到端跑通**：本机没有 GitHub Actions 执行记录，发布目前靠本地构建（见 [CI](docs/09-ci.md)）。

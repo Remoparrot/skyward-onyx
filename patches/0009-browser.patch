@@ -4045,10 +4045,10 @@ index bd849fc..f39f5eb 100644
  zip = { version = "8.6.0", default-features = false }
 diff --git a/crates/skyward/src/browser.rs b/crates/skyward/src/browser.rs
 new file mode 100644
-index 0000000..425af6a
+index 0000000..5487ee6
 --- /dev/null
 +++ b/crates/skyward/src/browser.rs
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,250 @@
 +//! The browser engine, and the runtime package it runs from.
 +//!
 +//! The engine is a WPE WebKit built for the recovery's own libraries, and it
@@ -4073,11 +4073,30 @@ index 0000000..425af6a
 +
 +/// Where the runtime package is fetched from when the phone has no copy.
 +///
-+/// PLACEHOLDER: this names the asset the repository will publish beside the
-+/// recovery build, and is replaced with the versioned asset's URL when that
-+/// publish happens. Until then a phone asking for it gets a 404, and the
-+/// browser page says so rather than hanging.
-+pub const RUNTIME_URL: &str = "https://github.com/Remoparrot/skyward-vermeer/releases/download/runtime-v1.5.6/runtime.zst";
++/// The asset is published beside the recovery build, under a tag of its own
++/// (`runtime-v1.5.6`), so that publishing a recovery does not move it.
++pub const RUNTIME_URL: &str =
++    "https://github.com/Remoparrot/skyward-vermeer/releases/download/runtime-v1.5.6/runtime.zst";
++
++/// Mirrors in front of [`RUNTIME_URL`], tried in order when the phone cannot
++/// reach GitHub itself.
++///
++/// They take the release's URL after their own host and hand back the same
++/// bytes, so the digest this build checks is unaffected. A phone behind a
++/// network that resets plain `github.com` connections — which is what the
++/// first fetch tried — gets through on one of these.
++const RUNTIME_MIRRORS: [&str; 3] = [
++    "https://gh-proxy.com/",
++    "https://ghproxy.net/",
++    "https://gh-proxy.org/",
++];
++
++/// Every URL the package is fetched from, the release itself first.
++fn runtime_urls() -> Vec<String> {
++    let mut urls = vec![RUNTIME_URL.to_string()];
++    urls.extend(RUNTIME_MIRRORS.iter().map(|base| format!("{base}{RUNTIME_URL}")));
++    urls
++}
 +
 +/// The package this build was made against: 52,805,378 bytes, sha256
 +/// `7ebfb25d16daf1c4fec38fb331e96698bf240f88753da81dd37b50b46eff6410`.
@@ -4177,8 +4196,36 @@ index 0000000..425af6a
 +}
 +
 +/// Download the runtime package to `package`, telling how far it is.
++///
++/// The release is tried first and each mirror in turn after it: the first
++/// place that hands back all of the package's bytes wins, and the digest is
++/// still checked when the package is expanded.
 +fn fetch(package: &Path, servers: Servers, stop: &AtomicBool, told: &mut dyn FnMut(Step)) -> Result<()> {
-+    told(Step::Fetching { done: 0, total: Some(RUNTIME_BYTES) });
++    let mut last: Option<anyhow::Error> = None;
++    for url in runtime_urls() {
++        if stop.load(std::sync::atomic::Ordering::Relaxed) {
++            bail!("the browser was closed before its runtime arrived");
++        }
++        told(Step::Fetching { done: 0, total: Some(RUNTIME_BYTES) });
++        match fetch_from(&url, package, servers.clone(), stop, told) {
++            Ok(()) => return Ok(()),
++            Err(failure) => {
++                last = Some(failure);
++                let _ = fs::remove_file(package);
++            }
++        }
++    }
++    Err(last.unwrap_or_else(|| anyhow::anyhow!("no place to fetch the browser runtime from")))
++}
++
++/// Fetch the package from one URL, telling how far it is.
++fn fetch_from(
++    url: &str,
++    package: &Path,
++    servers: Servers,
++    stop: &AtomicBool,
++    told: &mut dyn FnMut(Step),
++) -> Result<()> {
 +    let agent = skyward_net::http::agent(servers);
 +    // The runtime download is not a page's download: it cannot be paused,
 +    // only given up on, and the page leaving the browser stops it.
@@ -4188,12 +4235,12 @@ index 0000000..425af6a
 +            told(Step::Fetching { done, total: Some(total) });
 +        }
 +    };
-+    download::save(&agent, RUNTIME_URL, package, stop, &paused, &mut progress)
-+        .with_context(|| format!("downloading the browser runtime from {RUNTIME_URL}"))?;
++    download::save(&agent, url, package, stop, &paused, &mut progress)
++        .with_context(|| format!("downloading the browser runtime from {url}"))?;
 +    if !whole(package) {
 +        let len = fs::metadata(package).map_or(0, |meta| meta.len());
 +        bail!(
-+            "the browser runtime downloaded from {RUNTIME_URL} is {len} bytes, not the {RUNTIME_BYTES} this build expects"
++            "the browser runtime downloaded from {url} is {len} bytes, not the {RUNTIME_BYTES} this build expects"
 +        );
 +    }
 +    Ok(())

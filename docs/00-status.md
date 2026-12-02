@@ -16,8 +16,8 @@
 | 版本 | `v0.5.1-onyx.1`（上游 v0.5.1 + 9 个补丁：产物解包、机型表、官方卡刷包/自定义源、安装页、UI、运行时、Root、浏览器、文档） |
 | 构建日期 | 2026-12-02 |
 | 镜像 | `skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
-| 镜像 SHA-256 | `78c4436be7d64e8726bb4e241d83e54cca2860c96ac25e024880afe92e69d637` |
-| ramdisk | 62,952,206 字节（LZ4） |
+| 镜像 SHA-256 | `3e98fa5794c21f54808b75c8c6716a7677867d823917852527fcfc3b561b6775` |
+| ramdisk | 62,952,659 字节（LZ4） |
 | 内含 skyward / system-init | 本版未单独记录（与 vermeer 同源，镜像结构已校验） |
 | 原厂 recovery | `recovery-stock-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 · `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
 | 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 0001–0010（9 个，无 0005） |
@@ -44,7 +44,7 @@
 | v0.3.1-onyx.1 | `27fbfc1c…cf5f` | 上游同步到 v0.3.1（UI 状态机拆分、`skyward-programs` 自动发现密钥服务、自带 `skyward-omapi`）；onyx 的 WLAN / 振动 / 锁屏模糊与滑块 / 首页读数 / 下载页全部移植；补丁 6 个；同日修复 keymint 因缺 `libvndksupport.so` 启动失败（库路径加安装系统 `/system/lib64` 与 bootstrap） |
 | v0.3.1-onyx.2 | `f1b7685e…7d38` | 旧版；安装期两处修复（补丁 7）：整包刷完自动把 Skyward 写回目标槽的 recovery 分区（不再被 update_engine 留下的只读标志挡住）、写入进度只按 payload 区间计数（不再一上来就 100%）；底包仍是 OS4.0.2.0 |
 | v0.3.1-onyx.3 | `a525afa9…0376` | `[backup] data_skipped = ["extm"]`（坑 33）修掉 data 备份必失败；版本号升到 0.3.1-onyx.3；其余与 onyx.2 相同 |
-| v0.5.1-onyx.1 | `78c4436b…d637` | **当前**；整条线迁到上游 0.5.1（`43ec6da`，补丁换 9 个）：一键 Root（SukiSU Nova + KernelPatch）、浏览器（WPE 运行时首次使用下载）、系统更新（官方源 + 自定义源）、安装页（后台刷入 / 顶部进度条 / 滚动日志）、100% 修复；**只做编译与镜像结构校验，未刷机** |
+| v0.5.1-onyx.1 | `3e98fa57…d637` | **当前**；整条线迁到上游 0.5.1（`43ec6da`，补丁换 9 个）：一键 Root（SukiSU Nova + KernelPatch）、浏览器（WPE 运行时首次使用下载）、系统更新（官方源 + 自定义源）、安装页（后台刷入 / 顶部进度条 / 滚动日志）、100% 修复；**只做编译与镜像结构校验，未刷机** |
 
 > 2026-11-19 13:31 真机刷入：`fastboot flash recovery` 写入本版镜像，重启后 `/system/bin/recovery` 8,959,728 字节、sha256 `6e2c030e…6840`（与构建记录一致），`/data` 自动打开、user 0 自动解开、MTP 正常。刷后验证时误执行 `/system/bin/recovery --version`，按第 3 条坑触发黑屏重启，重启后 USB 暂未枚举，UI 未复验；详见 `sessions/2026-11-19-flash-onyx2.md`。另：该次启动的 cmdline 为 `swinfo.fingerprint=onyx:15/OS4.0.3.1.XOLCN:user`，用户确认**系统最近更新过**：设备底包现为 `OS4.0.3.1.XOLCN`，而本版镜像仍基于 `OS4.0.2.0` 原厂 recovery 构建；本次启动 `/data`、MTP、WLAN 模块加载正常，触摸 / 锁屏 / 读数未复测，服务路径与 VINTF 需按新底包复核。
 
@@ -62,7 +62,7 @@
 | --- | --- |
 | 编译 | `cargo check` 对 `skyward-ui`、`skyward` 的 aarch64-linux 目标均通过（含测试目标）；`system-init` 另按 `+crt-static` 单独构建 |
 | 镜像结构 | `scripts/verify-image.sh` 通过；newc 条目、`assets/root/` 三件（kptools / kpimg / sukisu-nova.apk）、字体、`skyward/device.toml` 都在 |
-| 镜像哈希 | `sha256sum` 复算 = `78c4436b…d637`，大小 104,857,600 字节 |
+| 镜像哈希 | `sha256sum` 复算 = `3e98fa57…d637`，大小 104,857,600 字节 |
 | 解包一致性 | 解包出的 `system/bin/recovery` / `skyward/system-init` 与编译产物逐字节一致 |
 | 补丁与锁 | 9 个补丁（0001–0010，无 0005）按顺序应用到 `43ec6da` 无冲突；`upstream.lock` 为 `commit=43ec6da version=v0.5.1` |
 | 版本号 | `devices/onyx.toml` 的 `[device] version = "0.5.1-onyx.1"`，镜像路径与「关于本机」一致 |
@@ -164,7 +164,7 @@
 
 ## 4. 当前阻塞 / 下一步
 
-> **0.5.1-onyx.1 尚未发布**（2026-12-02）：镜像 `out/skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img`，sha256 `78c4436b…d637`，构建产物目前在构建机的 `tmp/synctest/out/`。没有 tag、没有 release、`SHA256SUMS` 未更新。
+> **0.5.1-onyx.1 尚未发布**（2026-12-02）：镜像 `out/skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img`，sha256 `3e98fa57…d637`，构建产物目前在构建机的 `tmp/synctest/out/`。没有 tag、没有 release、`SHA256SUMS` 未更新。
 
 0. **先刷一次再谈发布**：`fastboot flash recovery` 刷入 → 启动到解密页 → 确认 `dmesg` 版本为 `onyx 0.5.1-onyx.1`、`/data` 解密、MTP / WLAN / 触摸正常；镜像坏掉时用 `recovery-stock-OS4.0.2.0.XOLCNXM.img` 回滚。
 1. **一键 Root 真机验证**：安装页 →「Root」→ 刷入一键 Root；确认 boot 已打补丁、`/data/skyward/root` 有原 boot 与 report、superkey 只在首次生成、SukiSU Nova 出现在 `/data/app`。`init_boot` 目前是 `State::Unsupported`，boot 路径是唯一可验证路径，别在主力机上第一次试。
@@ -207,8 +207,8 @@
 ## 6. 发布检查单（0.5.1-onyx.1）
 
 - [x] 镜像大小 104,857,600
-- [x] 镜像 SHA-256 与构建记录一致（`78c4436b…d637`）
-- [x] ramdisk 62,952,206 字节；解包后 `system/bin/recovery`、`skyward/system-init`、`skyward/device.toml`、`skyward/kptools`、`skyward/kpimg`、`skyward/sukisu-nova.apk` 都在
+- [x] 镜像 SHA-256 与构建记录一致（`3e98fa57…d637`）
+- [x] ramdisk 62,952,659 字节；解包后 `system/bin/recovery`、`skyward/system-init`、`skyward/device.toml`、`skyward/kptools`、`skyward/kpimg`、`skyward/sukisu-nova.apk` 都在
 - [x] `assets/root/` 三件与 `[root]` 配置里的长度 / 哈希一致（`sukisu-nova.apk` 12,016,450 字节 · `1202adb8…ac85`）
 - [x] 原厂 recovery 的 sha256 与配置 `[stock] recovery` 一致（`ce538507…`）
 - [x] 9 个补丁可顺序应用到 `43ec6da`，`upstream.lock` 与之对应
