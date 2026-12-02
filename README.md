@@ -14,20 +14,20 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `v0.5.1-onyx.2`（显示在「关于本机」与 `dmesg`） |
+| 版本 | `v0.5.1-onyx.3`（显示在「关于本机」与 `dmesg`） |
 | 镜像 | `recovery.img` · **104,857,600 字节**（整分区） |
-| SHA-256 | `0b7ea92a90fe33ebc1f5707a00d5092774ff841d9f9333e769123970c8abdcac` |
-| ramdisk | 62,977,913 字节（LZ4） |
-| 内含 skyward | 11,801,552 字节 · `799a720f9b57bd5d40b48c780b140594e368939f8cc64f98f35291a701bfc934` |
-| 内含 system-init | 1,037,928 字节 · `23c857770ef035ebb6ccdd99ecd44cc2cb46f896035616dee1f2785b043bfe73` |
+| SHA-256 | `d3c4552245b88541d6d66b590e354d4d9b3099cb2b695b389a9ec50e5c670b42` |
+| ramdisk | 62,979,329 字节（LZ4） |
+| 内含 skyward | 11,802,848 字节 · `43f11d8b266c2bff0c73414453c842ee1648612c1024be93c8c631463f6fcb15` |
+| 内含 system-init | 1,037,928 字节 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
 | 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
 | 原厂 recovery | 104,857,600 字节 · SHA-256 `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
 | 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 9 个补丁（编号 `0001`–`0010`，无 `0005`） |
 | Root 资产 | `assets/root/`：`kptools` + `kpimg` + `sukisu-nova.apk`（12,016,450 B）+ `libskyward_wpe_hook.so`（5,200 B），构建时打进 ramdisk |
-| 真机 | ⏳ **本版未在 onyx 刷入**（无设备）；同一代码在 K70 上已刷入并验证浏览器；onyx 最近一次真机仍是 `v0.3.1-onyx.4`（2026-11-19） |
+| 真机 | ⏳ **本版未在 onyx 刷入**（无设备）；同源代码在 K70 上已验证浏览器 / 一键 Root / 系统更新；onyx 最近一次真机仍是 `v0.3.1-onyx.4`（2026-11-19） |
 | 风险 | ⚠️ 需要解锁 bootloader；只刷 recovery 分区，详见[安装](docs/04-install.md)；一键 Root 会改 boot 分区，先读 [`docs/08-root.md`](docs/08-root.md) |
 
-> ⚠️ **本版未在 onyx 真机复验**：浏览器修复已在 K70（vermeer）验证；onyx 的镜像只做了编译与结构校验。上机前请先读[已知问题](#已知问题摘要)，并留好原厂 recovery。
+> ⚠️ **本版未在 onyx 真机复验**：浏览器 / 一键 Root / 系统更新已在 K70（vermeer）同源验证；onyx 的镜像只做了编译与结构校验。`.3` 相对 `.2` 只改版本号来源（关于页 / Skyward 更新页改读 `[device] version`），不涉及机型相关逻辑。上机前请先读[已知问题](#已知问题摘要)，并留好原厂 recovery。
 >
 > **一句话结论**：不需要 weaver，也不需要 OMAPI 桥。onyx 的 user 0 有两份 protector，其中一份绑在 gatekeeper 上；weaver 不可用时回退到它，用同一个锁屏密码即可拿到合成密码（SP），解开 CE。详细原理见[设计思路](docs/05-design-notes.md)。
 
@@ -45,7 +45,7 @@
 | WLAN | ✅ | `qca_cld3_wcn7750` + `rfkill` 从 vendor_dlkm 加载；wpa_supplicant 用 `skyward/wpa-aidl-shim.so` 跳过 recovery 不认的 AIDL 注册；开机自动连接上次网络（密码存 `/metadata`，0600） |
 | Skyward 在线更新 | ✅ | 高级 → 「Skyward 更新」；查 `Remoparrot/skyward-onyx` 的 Release，优先下裸 `recovery.img`、没有才取 zip；下载最多 512 连接并行（45.85 MB 实测 17.2 s），需要 WLAN |
 | 从本地 recovery.img 刷入 | ✅ | 同一页把 `/sdcard/Download/recovery.img` 校验后写入 recovery 分区，不需要网络；onyx.2 → onyx.3 实测 |
-| 系统更新（官方卡刷包） | ⚠️ | 默认按机型读小米官方卡刷包（官方更新接口，失败回退 `mirom.ezbox.idv.tw` 索引）；支持自定义下载源（`/data/skyward/update-source.txt`，`/data` 未解密时用 `/cache/skyward/update-source.txt`），下载完整包后直接进安装；**未联网 / 未上机验证** |
+| 系统更新（官方卡刷包） | ⚠️ | 默认按机型读小米官方卡刷包（官方更新接口，失败回退 `mirom.ezbox.idv.tw` 索引）；支持自定义下载源（`/data/skyward/update-source.txt`，`/data` 未解密时用 `/cache/skyward/update-source.txt`），下载完整包后直接进安装；**onyx 未上机**，同源逻辑已在 K70 真机发现新版本 |
 | 安装页 | ⚠️ | 刷入中可退出页面转后台继续；屏幕顶部常驻进度条（点击回到对应页面）；进度卡下滚动日志（`update_engine` 日志优先）；刷入期间禁用关机 / 重启 / 切系统；**未真机验证** |
 | 一键 Root（SukiSU Nova + KernelPatch） | ⚠️ | 安装页二级界面「Root」：recovery 内用 `kptools` 给当前槽位 boot 打 KernelPatch、备份原 boot、生成 superkey，并把 SukiSU Nova 管理器装到 `/data/app`；可无损移除。**镜像级离线校验已通过，未真机验证**。用法见 [`docs/08-root.md`](docs/08-root.md) |
 | 浏览器 | ⚠️ | 主界面「下载」下面；WPE WebKit 运行时**首次使用时下载**（约 52.8 MB，`Remoparrot/skyward-vermeer` 的 `runtime-v1.5.6` release），跑在 uid 99090 的沙箱 worker 里；**未真机点按**，实现说明见 [`docs/browser.md`](docs/browser.md) |

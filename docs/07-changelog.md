@@ -6,6 +6,25 @@
 
 ---
 
+## v0.5.1-onyx.3（2026-12-02）
+
+**主题：版本号改由设备配置在运行时提供（修 `.2` 显示成 `.1` 的问题）。**
+
+| 项 | 值 |
+| --- | --- |
+| 镜像 | `out/skyward-v0.5.1-onyx.3-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
+| SHA-256 | `d3c4552245b88541d6d66b590e354d4d9b3099cb2b695b389a9ec50e5c670b42` |
+| ramdisk | 62,979,329 字节（LZ4） |
+| 内含 skyward | 11,802,848 字节 · `43f11d8b266c2bff0c73414453c842ee1648612c1024be93c8c631463f6fcb15` |
+| 内含 system-init | 1,037,928 字节 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
+| 真机 | ⏳ onyx 未刷入；同源 `.2` 已在 K70 验证浏览器 / Root / 系统更新 |
+
+- **根因**：`skyward-info` 的 `VERSION` 取自 `env!("CARGO_PKG_VERSION")`，镜像里「关于本机 / Skyward 更新」显示的版本与 `devices/<code>.toml` 的 `[device] version` 可能不一致（`.2` 上显示成 `.1`，于是永远提示有新版本）。
+- **修法**：`skyward-config` 新增 `Device::version`，`DeviceInfo` 增加 `skyward_version`，关于页 / Skyward 更新页 / 规格页改读它，`Task::CheckSkyward` 也用它参与 semver 比较。同一二进制放进不同机型镜像，各显示各的版本。
+- **兼容**：配置项为空时回退到 crate 版本。
+
+---
+
 ## v0.5.1-onyx.2（2026-12-02）
 
 **主题：浏览器修复（紧凑自隐顶栏 / 中文与字体 / fuxi hook / 30fps）；一键 Root 改为 init_boot 优先的 KernelSU LKM。**

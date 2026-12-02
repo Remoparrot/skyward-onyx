@@ -1,3 +1,36 @@
+diff --git a/crates/skyward-info/src/lib.rs b/crates/skyward-info/src/lib.rs
+index 59993e5..6cfc265 100644
+--- a/crates/skyward-info/src/lib.rs
++++ b/crates/skyward-info/src/lib.rs
+@@ -11,7 +11,9 @@ use std::path::Path;
+ use std::str::FromStr;
+ use std::sync::Mutex;
+ 
+-/// Version of this build, shown on the About page.
++/// Version of this build, taken from the device configuration the image was
++/// packed with: the phone's own version, not the crate's. [`VERSION`] is the
++/// fallback for a build made without one.
+ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+ 
+ const CPU: &str = "/sys/devices/system/cpu";
+@@ -29,6 +31,9 @@ const SYS_BLOCK: &str = "/sys/class/block";
+ pub struct DeviceInfo {
+     pub model: String,
+     pub codename: String,
++    /// The version this phone's build shows, from the device configuration
++    /// the image was packed with.
++    pub skyward_version: String,
+     pub soc: Option<skyward_config::Names>,
+     pub cpu: Cpu,
+     /// `MemTotal` in KiB.
+@@ -161,6 +166,7 @@ pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<Devi
+         // system whose partitions are not mounted.
+         model: system.get("ro.product.marketname").unwrap_or_else(|| cfg.device.model.clone()),
+         codename: cfg.device.codename.clone(),
++        skyward_version: if cfg.device.version.is_empty() { VERSION.to_string() } else { cfg.device.version.clone() },
+         soc: cfg.device.soc.clone(),
+         cpu: cpu(Path::new(CPU))?,
+         ram_kib: mem_total(&read("/proc/meminfo")?)?,
 diff --git a/crates/skyward-ui/examples/frames.rs b/crates/skyward-ui/examples/frames.rs
 index 541e737..4e9906c 100644
 --- a/crates/skyward-ui/examples/frames.rs
@@ -3113,6 +3146,18 @@ index fa8ffa9..79fa376 100644
          assert_eq!(tap_at(&mut app, &f, &i, Action::Open(Screen::Systems), 2000), vec![Effect::ReadSystems]);
          assert_eq!(app.screen(), Screen::Systems);
      }
+diff --git a/crates/skyward-ui/src/app/testing.rs b/crates/skyward-ui/src/app/testing.rs
+index c0aa529..1355133 100644
+--- a/crates/skyward-ui/src/app/testing.rs
++++ b/crates/skyward-ui/src/app/testing.rs
+@@ -18,6 +18,7 @@ pub(super) fn info() -> DeviceInfo {
+     DeviceInfo {
+         model: "Xiaomi 13 Ultra".into(),
+         codename: "ishtar".into(),
++        skyward_version: "0.5.1".into(),
+         soc: None,
+         cpu: Cpu { cores: 8, max_khz: Some(3_187_200) },
+         ram_kib: 15_556_972,
 diff --git a/crates/skyward-ui/src/app/update.rs b/crates/skyward-ui/src/app/update.rs
 index 255bb4a..045b466 100644
 --- a/crates/skyward-ui/src/app/update.rs
@@ -3745,7 +3790,7 @@ index bd82120..cb59d0a 100644
  mod tests {
      use super::*;
 diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
-index fee3424..73b717b 100644
+index fee3424..b74f82c 100644
 --- a/crates/skyward-ui/src/pages.rs
 +++ b/crates/skyward-ui/src/pages.rs
 @@ -1,8 +1,11 @@
@@ -3762,7 +3807,7 @@ index fee3424..73b717b 100644
  };
  use crate::canvas::Canvas;
  use crate::color::Rgba;
-@@ -15,9 +18,10 @@ use crate::lang::{same, Lang, Text};
+@@ -15,10 +18,11 @@ use crate::lang::{same, Lang, Text};
  use crate::search;
  use crate::term::{self, Term};
  use crate::texts;
@@ -3770,10 +3815,12 @@ index fee3424..73b717b 100644
  use crate::theme::Theme;
  use crate::icons::{self, Icon};
 -use crate::widgets::{self, Caption, Detail, Fact, Outline, Row, Spec, SystemCard, SystemMark, Tone, Trail};
+-use skyward_info::{DeviceInfo, VERSION};
 +use crate::widgets::{self, Caption, Detail, Fact, Outline, Reading, Row, Spec, SystemCard, SystemMark, Tone, Trail};
- use skyward_info::{DeviceInfo, VERSION};
++use skyward_info::DeviceInfo;
  use skyward_install::{Outcome, Place as FlashPlace, Reflash, Refusal, Stage};
  use skyward_net::download::Progress;
+ use skyward_net::supplicant::Security;
 @@ -46,9 +50,16 @@ pub struct Ctx<'a> {
      pub state: &'a State,
      /// The shell the terminal page shows, once one has started.
@@ -4075,7 +4122,7 @@ index fee3424..73b717b 100644
      let below = Row::new(l.pick(texts::settings::TOUCH_VIBRATION)).trail(Trail::Switch(s.vibrate));
      let vibration = widgets::slider_card(&mut c, t, f, y, Caption::Vibrate, l.pick(texts::settings::VIBRATION_INTENSITY), s.vibration, Some(below));
      out.push(Hit { rect: vibration.track, action: Action::Slider(Slider::Vibration) });
-@@ -355,8 +560,14 @@ pub fn settings(cx: &Ctx) -> Frame {
+@@ -355,15 +560,21 @@ pub fn settings(cx: &Ctx) -> Frame {
          Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
      ]);
      out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
@@ -4092,6 +4139,14 @@ index fee3424..73b717b 100644
      out.extend(hits(&usb.rows, &[Action::Toggle(Switch::FileTransfer)]));
      y = widgets::footnote(&mut c, t, f, usb.bottom, l.pick(texts::settings::FILE_TRANSFER_NOTE));
      y = widgets::section(&mut c, t, f, y, l.pick(texts::settings::DEBUGGING));
+     let debug = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal)]);
+     out.extend(hits(&debug.rows, &[Action::Open(Screen::Terminal)]));
+     y = widgets::section(&mut c, t, f, debug.bottom, l.pick(texts::settings::ABOUT));
+-    let mut rows = vec![Row::new(l.pick(texts::page::ABOUT)).trail(Trail::Value(VERSION))];
++    let mut rows = vec![Row::new(l.pick(texts::page::ABOUT)).trail(Trail::Value(&cx.info.skyward_version))];
+     let mut opens = vec![Action::Open(Screen::About)];
+     if s.offers(Screen::SkywardUpdate) {
+         let row = Row::new(l.pick(texts::page::SKYWARD_UPDATE));
 @@ -465,7 +676,7 @@ pub fn mount(cx: &Ctx) -> Frame {
  }
  
@@ -4101,7 +4156,15 @@ index fee3424..73b717b 100644
  
  /// About this device, modelled on the stock「我的设备」: the wordmark, the
  /// version and its author over a moving colour field, and the summary,
-@@ -489,6 +700,9 @@ pub fn about(cx: &Ctx) -> Frame {
+@@ -482,13 +693,16 @@ pub fn about(cx: &Ctx) -> Frame {
+     let canvas = fit(c, t, bottom);
+     let art = HeroArt {
+         wordmark: widgets::wordmark(t, f, "Skyward", m.dp(233.7), m.dp(37.8)),
+-        version: widgets::version_line(t, f, VERSION),
++        version: widgets::version_line(t, f, &cx.info.skyward_version),
+         author: widgets::author_line(t, f, AUTHOR),
+         runs: canvas.runs(),
+     };
      Frame { header: false, hero: Some(art), ..Frame::new(t, canvas, out, cx.state.lang.pick(texts::page::ABOUT), summary_top) }
  }
  
@@ -4111,6 +4174,15 @@ index fee3424..73b717b 100644
  /// The phone's processor by its marketing name in `l`, from the phone's
  /// settings, or else by its cores.
  fn soc(l: Lang, i: &DeviceInfo) -> Option<&str> {
+@@ -570,7 +784,7 @@ pub fn specs(cx: &Ctx) -> Frame {
+         y = widgets::info_card(&mut c, t, f, y + gap, &[(l.pick(texts::specs::ANDROID_VERSION), fmt::android(l, r, i.security_patch.as_ref()))]);
+     }
+     y = widgets::info_card(&mut c, t, f, y + gap, &[
+-        (l.pick(texts::specs::RECOVERY_VERSION), format!("Skyward {VERSION}")),
++        (l.pick(texts::specs::RECOVERY_VERSION), format!("Skyward {}", i.skyward_version)),
+         (l.pick(texts::specs::KERNEL_VERSION), i.kernel.clone()),
+     ]);
+ 
 @@ -668,8 +882,12 @@ fn data_status(cx: &Ctx, mut c: Canvas, icon: Icon, title: &str, note: Option<&s
          out.push(Hit { rect: again, action: Action::OpenData });
      }
@@ -4415,8 +4487,12 @@ index fee3424..73b717b 100644
      let next = match &s.boot_slots {
          Some(Ok(slots)) => Some(slots.active),
          _ => None,
-@@ -2348,7 +2674,33 @@ pub fn skyward_update(cx: &Ctx) -> Frame {
-     let y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::update::CURRENT_VERSION), VERSION.to_string())]);
+@@ -2345,10 +2671,36 @@ pub fn skyward_update(cx: &Ctx) -> Frame {
+     let top = t.m.content_top;
+     let mut out = Vec::new();
+     let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::common::THIS_PHONE));
+-    let y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::update::CURRENT_VERSION), VERSION.to_string())]);
++    let y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::update::CURRENT_VERSION), cx.info.skyward_version.clone())]);
      let y = widgets::section(&mut c, t, f, y, l.pick(texts::update::ONLINE));
      let y = skyward_online(&mut c, cx, y, &mut out);
 -    let points = [l.pick(texts::skyward_update::FROM_GITHUB), l.pick(texts::skyward_update::BOTH_SLOTS), l.pick(texts::skyward_update::REBOOT_TO_USE)];

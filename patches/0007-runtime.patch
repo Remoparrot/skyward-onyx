@@ -901,7 +901,7 @@ index 8410434..a2d9d90 100644
      file.sync_all().with_context(|| format!("write {WRITING}"))?;
      fs::rename(WRITING, FILE).with_context(|| format!("move {WRITING} over {FILE}"))?;
 diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
-index 06374c8..9e0a2eb 100644
+index 06374c8..a8e146f 100644
 --- a/crates/skyward/src/ui.rs
 +++ b/crates/skyward/src/ui.rs
 @@ -1,4 +1,5 @@
@@ -1695,7 +1695,7 @@ index 06374c8..9e0a2eb 100644
              // The decrypt page shows meanwhile that the work is
              // under way, and takes nothing more until it is done.
              Effect::OpenData => {
-@@ -2641,13 +3182,42 @@ impl Pages<'_> {
+@@ -2641,13 +3182,47 @@ impl Pages<'_> {
                  wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0 })
              }
              Effect::LeaveWlan => wlan_worker(&self.wlan)?.send(wlan::Command::Leave),
@@ -1735,11 +1735,16 @@ index 06374c8..9e0a2eb 100644
                  let probe = cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
 -                let task = updates::Task::CheckSkyward { probe, codename: cfg.device.codename.clone() };
 +                let repo = cfg.update.as_ref().and_then(|u| u.skyward.clone()).unwrap_or_else(|| "kirklin/skyward".into());
-+                let task = updates::Task::CheckSkyward { probe, codename: cfg.device.codename.clone(), repo };
++                let task = updates::Task::CheckSkyward {
++                    probe,
++                    codename: cfg.device.codename.clone(),
++                    repo,
++                    running: cfg.device.version.clone(),
++                };
                  self.skyward_checker = Some(updates::Worker::start(task, self.servers.clone())?);
              }
              // The zip goes into the recovery's own folder, which is
-@@ -2656,11 +3226,18 @@ impl Pages<'_> {
+@@ -2656,11 +3231,18 @@ impl Pages<'_> {
              Effect::UpdateSkyward(build) => {
                  ensure!(self.skyward_updater.is_none(), "Skyward is being updated already");
                  ensure!(self.installer.is_none(), "an installer is running already");
@@ -1759,7 +1764,7 @@ index 06374c8..9e0a2eb 100644
              Effect::StopSkywardUpdate => self.skyward_updater.as_ref().context("Skyward is not being updated")?.stop(),
              // Logs that cannot be saved are the page's to report;
              // the recovery carries on.
-@@ -2719,6 +3296,129 @@ impl Pages<'_> {
+@@ -2719,6 +3301,129 @@ impl Pages<'_> {
              }
              Effect::EnterRecovery => self.enter_recovery()?,
              Effect::FileTransfer(on) => self.file_transfer(on, now)?,
@@ -1889,7 +1894,7 @@ index 06374c8..9e0a2eb 100644
          }
          Ok(Vec::new())
      }
-@@ -3052,3 +3752,472 @@ impl Pages<'_> {
+@@ -3052,3 +3757,472 @@ impl Pages<'_> {
          Ok(())
      }
  }
@@ -2363,15 +2368,19 @@ index 06374c8..9e0a2eb 100644
 +    out
 +}
 diff --git a/crates/skyward/src/updates.rs b/crates/skyward/src/updates.rs
-index b5f0dae..5672f5f 100644
+index b5f0dae..27f262e 100644
 --- a/crates/skyward/src/updates.rs
 +++ b/crates/skyward/src/updates.rs
-@@ -41,12 +41,15 @@ pub enum Task {
+@@ -39,14 +39,17 @@ pub enum Task {
+     /// for where it is when the addresses it gave have run out.
+     Download { server: String, installed: Installed, release: Release, path: PathBuf },
      /// Ask GitHub for Skyward's newest release and its zip for the phone
-     /// `codename` names; where that fails, `probe` says whether the network
-     /// is why.
+-    /// `codename` names; where that fails, `probe` says whether the network
+-    /// is why.
 -    CheckSkyward { probe: String, codename: String },
-+    CheckSkyward { probe: String, codename: String, repo: String },
++    /// `codename` names, as the build of version `running` sees it; where
++    /// that fails, `probe` says whether the network is why.
++    CheckSkyward { probe: String, codename: String, repo: String, running: String },
      /// Download `build` to `path`, check that its image is Skyward for the
      /// phone `codename` names, and write the image into the recovery
      /// partitions of the slot that starts next and of any other slot that
@@ -2388,11 +2397,11 @@ index b5f0dae..5672f5f 100644
                      tell(Event::Ended(end));
                  }
 -                Task::CheckSkyward { probe, codename } => {
-+                Task::CheckSkyward { probe, codename, repo } => {
++                Task::CheckSkyward { probe, codename, repo, running } => {
                      let a = http::agent(servers.clone());
                      *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());
 -                    let answer = github::ask(&a, &codename, skyward_info::VERSION).map_err(|e| unanswered(&e, github::LATEST, &probe, &servers));
-+                    let answer = github::ask(&a, &repo, &codename, skyward_info::VERSION).map_err(|e| unanswered(&e, &github::latest(&repo), &probe, &servers));
++                    let answer = github::ask(&a, &repo, &codename, &running).map_err(|e| unanswered(&e, &github::latest(&repo), &probe, &servers));
                      tell(Event::SkywardChecked(answer));
                  }
                  // GitHub's API hands the zip out at a short-lived address

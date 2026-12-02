@@ -1,5 +1,5 @@
 diff --git a/crates/skyward-config/src/lib.rs b/crates/skyward-config/src/lib.rs
-index c5eda3d..f13241e 100644
+index c5eda3d..67eaa34 100644
 --- a/crates/skyward-config/src/lib.rs
 +++ b/crates/skyward-config/src/lib.rs
 @@ -122,6 +122,10 @@ pub struct Wlan {
@@ -69,7 +69,19 @@ index c5eda3d..f13241e 100644
      pub strength: Strength,
      /// Whether the strength goes into the samples made, each made that
      /// share of itself and played at the driver's full magnitude, on
-@@ -553,7 +594,7 @@ impl DeviceConfig {
+@@ -272,6 +313,11 @@ pub struct Names {
+ #[derive(Debug, Clone, Deserialize)]
+ pub struct Device {
+     pub codename: String,
++    /// The version this phone's build shows on the About page and on the
++    /// Skyward update page, such as `0.5.1-vermeer.2`. The package's own
++    /// version, so each phone's build says its own.
++    #[serde(default)]
++    pub version: String,
+     #[serde(default)]
+     pub brand: String,
+     #[serde(default)]
+@@ -553,7 +599,7 @@ impl DeviceConfig {
          }
          if let Some(haptics) = &cfg.haptics {
              let file = &haptics.resonance;
@@ -78,7 +90,7 @@ index c5eda3d..f13241e 100644
              let Strength { lightest, strongest } = haptics.strength;
              ensure!(
                  0.0 < lightest && lightest < strongest && strongest <= 1.0,
-@@ -576,7 +617,7 @@ impl DeviceConfig {
+@@ -576,7 +622,7 @@ impl DeviceConfig {
              for file in &owners.paths {
                  let path = Path::new(file);
                  let plain = path.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_)));
@@ -87,7 +99,7 @@ index c5eda3d..f13241e 100644
              }
          }
          if let Some(stock) = &cfg.stock {
-@@ -609,7 +650,7 @@ impl DeviceConfig {
+@@ -609,7 +655,7 @@ impl DeviceConfig {
                          );
                          ensure!(plain && !file.path.is_empty(), "[wlan] firmware: {} is not a path from the top of {partition}", file.path);
                      }
