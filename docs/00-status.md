@@ -76,7 +76,7 @@
 | 浏览器 | 运行时首次下载（52,805,378 字节）与 WPE 渲染、触摸坐标映射都没点过 |
 | 系统更新 | 官方卡刷包接口、`mirom.ezbox.idv.tw` 回退、自定义源三种路径都没有设备上跑过 |
 | 安装页 | 后台刷入、顶部常驻进度条、滚动日志、刷入期间禁用关机/重启只在代码层走通 |
-| CI | `.github/workflows/release.yml` 与 `sync-upstream.yml` 从未在 GitHub Actions 上端到端执行 |
+| CI | 工作流文件已写好但未推送到 GitHub（token 缺 `workflow` scope），GitHub Actions 不会运行；也从未端到端执行 |
 | GPU | 渲染后端在设备上的表现未测 |
 
 ---
