@@ -70,6 +70,8 @@
 
 ## 7. 未验证 / 已知限制
 
+- **镜像内 root 资产已逐一核对**（2026-12-02，两张已发布镜像）：`skyward/kptools` 248,616 B（sha256 `f5264c91…`，模式 100644，运行时由 `ensure_executable` 补 x 位）、`skyward/kpimg` 294,384 B（首 8 字节 `KP1158\0\0`，与 `root.rs` 的 `KP_MAGIC` 一致）、`skyward/sukisu-nova.apk` 12,016,450 B / sha256 `1202adb8…ac85`（与 `MANAGER_APK_LEN` / `MANAGER_APK_SHA256` 一致）；`plan()` 的 `missing_tools()` 只查文件存在性，APK 的长度与哈希是在写入 `/data/app` 时校验的。
+
 - **没有在 onyx 上真正打过 boot 补丁**：页面三档状态、进度阶段、完成文案都只在代码里，没上机点过；K70 上对 `init_boot` 做的 Unsolicited 校验返回 `State::Unsupported`（`reason` 里 `kernel_size=0`），那只说明「不支持」分支能报出来，**不能**套到 onyx 的 boot 布局上；
 - `/cache/skyward/root` 这条回退路径没在「`/data` 未解密」的真实场景里跑过；
 - SukiSU Nova 管理器装上后能否正常打开、能否拿到 root 授权，未验证；
