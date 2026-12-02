@@ -1020,6 +1020,45 @@ index b92c83d..17adcf4 100644
 +    }
 +    c.data.copy_from_slice(&a);
 +}
+diff --git a/crates/skyward-ui/src/app/entry.rs b/crates/skyward-ui/src/app/entry.rs
+index 3511e99..342ccc4 100644
+--- a/crates/skyward-ui/src/app/entry.rs
++++ b/crates/skyward-ui/src/app/entry.rs
+@@ -367,4 +367,34 @@ mod tests {
+         assert!(tap(&mut app, &f, &i, Action::Type(Cap::Enter)).is_empty());
+         assert_eq!(app.screen(), Screen::FileInfo, "the name left as it was, the page goes");
+     }
++
++    /// Press the key the page draws for `action` and let go after `held`
++    /// milliseconds without moving.
++    fn hold_key(app: &mut App, f: &Fonts, i: &DeviceInfo, action: Action, held: u64) {
++        let (x, y) = spot(app, f, i, action);
++        app.touch(Touch::Down(x, y), f, 0);
++        app.touch(Touch::Up, f, held);
++    }
++
++    #[test]
++    fn a_held_delete_key_empties_the_field_it_types_into() {
++        let (f, i) = (fonts(), info());
++        let mut app = in_sdcard(&f, &i);
++        hold_entry(&mut app, &f, &i, 1);
++        tap(&mut app, &f, &i, Action::RenameEntry);
++        assert_eq!(app.state.new_name, "a.zip");
++        hold_key(&mut app, &f, &i, Action::Type(Cap::Backspace), 600);
++        assert_eq!(app.state.new_name, "", "the whole field goes, not one letter");
++        assert_eq!(app.screen(), Screen::Rename, "and the page stays to type again");
++    }
++
++    #[test]
++    fn a_tapped_delete_key_still_takes_one_character() {
++        let (f, i) = (fonts(), info());
++        let mut app = in_sdcard(&f, &i);
++        hold_entry(&mut app, &f, &i, 1);
++        tap(&mut app, &f, &i, Action::RenameEntry);
++        hold_key(&mut app, &f, &i, Action::Type(Cap::Backspace), 50);
++        assert_eq!(app.state.new_name, "a.zi", "a tap is a tap");
++    }
+ }
 diff --git a/crates/skyward-ui/src/app/frame.rs b/crates/skyward-ui/src/app/frame.rs
 index db7be0b..3b37c4a 100644
 --- a/crates/skyward-ui/src/app/frame.rs

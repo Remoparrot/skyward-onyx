@@ -19,7 +19,7 @@
 
 ## 2. 怎么用
 
-前提：`/data` 已经解密（管理器要装到 `/data/app`，工作区默认也在 `/data` 下），并且已经有一份原厂 boot 可以回滚。
+前提：已经有一份原厂 boot 可以回滚。管理器要装进 `/data/app`：`/data` 还没打开时，Root 流程会先用解密页同一套逻辑（`open_without_credential`）尝试自动打开；仍打不开时 Root 照常进行，只是管理器装不上——结果页会写明原因，之后可以再点「安装 SukiSU Nova 管理器」补装。工作区默认也在 `/data` 下。
 
 1. 主界面 →「安装」→ 进到安装二级界面 →「Root」；
 2. 页面顶部显示当前状态，分三档：
@@ -38,7 +38,7 @@
 | `/skyward/kptools`、`/skyward/kpimg`、`/skyward/sukisu-nova.apk` | 镜像内资产（ramdisk，只读；由 `scripts/build-image.sh` 从 `assets/root/` 打进） |
 | `/data/skyward/root/` | 工作区：原 boot 备份、`superkey`、`report.json`（`/data` 已解密时的默认位置） |
 | `/cache/skyward/root/` | 同上，`/data` 未解密时的回退位置；`/cache` 可能被系统清掉，别把它当长期备份 |
-| `/data/app/com.sukisu.nova-…/base.apk` | SukiSU Nova 管理器（`u:object_r:apk_data_file:s0`，`/data/app` 下） |
+| `/data/app/~~<stage>/com.sukisu.nova-<code>/base.apk` | SukiSU Nova 管理器；两个目录与 APK 都是 `system:system` 属主、`u:object_r:apk_data_file:s0` 标签，父目录已 fsync |
 | 当前槽位的 boot 分区 | 打过 KernelPatch 的 boot；原 boot 在 `/data/skyward/root`（或 `/cache/skyward/root`）的备份里 |
 
 `report.json` 里只存 superkey 的 SHA-256（`superkey_sha256`），不存 key 本身。
@@ -74,6 +74,7 @@
 
 - **镜像内 root 资产已逐一核对**（2026-12-02，两张已发布镜像）：`skyward/kptools` 248,616 B（sha256 `f5264c91…`，模式 100644，运行时由 `ensure_executable` 补 x 位）、`skyward/kpimg` 294,384 B（首 8 字节 `KP1158\0\0`，与 `root.rs` 的 `KP_MAGIC` 一致）、`skyward/sukisu-nova.apk` 12,016,450 B / sha256 `1202adb8…ac85`（与 `MANAGER_APK_LEN` / `MANAGER_APK_SHA256` 一致）；`plan()` 的 `missing_tools()` 只查文件存在性，APK 的长度与哈希是在写入 `/data/app` 时校验的。
 
+- **`/data/app` 写入链路在 `.5` 修过**（2026-12-03）：`security.selinux` 属性现在带结尾 `\0` 写（`setfilecon` 的写法），`~~<stage>` 与 `com.sukisu.nova-<code>` 两个目录补 `system:system` 属主与 `apk_data_file` 标签，写完 fsync `/data/app` 并读回三个条目；这三处修正是针对「Root 成功但管理器不出现」，尚未上机验证；
 - **没有在 onyx 真机上写过 boot 补丁**：页面三档状态、进度阶段、完成文案只在代码里；离线 `kptools` 校验只能证明补丁本身能打、能还原，不能证明 recovery 写完 boot 后系统能起来；
 - `/cache/skyward/root` 这条回退路径没在「`/data` 未解密」的真实场景里跑过；
 - SukiSU Nova 管理器装上后能否正常打开、能否拿到 root 授权，未验证；

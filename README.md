@@ -14,11 +14,11 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `v0.5.1-onyx.4`（显示在「关于本机」与 `dmesg`） |
+| 版本 | `v0.5.1-onyx.5`（显示在「关于本机」与 `dmesg`） |
 | 镜像 | `recovery.img` · **104,857,600 字节**（整分区） |
-| SHA-256 | `1da231b94927137849050204601af8923cc6858c86eb0c47a09d67d5d4d82b48` |
-| ramdisk | 62,984,426 字节（LZ4） |
-| 内含 skyward | 11,806,304 字节 · `f214e60f9b7530a011aef8d659fb363773d4e9784166535675dc47626a80eba8` |
+| SHA-256 | `4461465b880adc4e1f4ef286deae51481feea715b0e5500a3d753dbca381ca53` |
+| ramdisk | 62,985,005 字节（LZ4） |
+| 内含 skyward | 11,807,232 字节 · `61fff2fa5170fc96f7ab3b81b4f995ff53e993495e0efc321a0628d8cae1a954` |
 | 内含 system-init | 1,037,928 字节 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
 | 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
 | 原厂 recovery | 104,857,600 字节 · SHA-256 `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
@@ -167,7 +167,7 @@ scripts/build-system-init.sh
 
 # 4) 打镜像并校验
 scripts/build-image.sh
-scripts/verify-image.sh out/skyward-v0.5.1-onyx.4-OS4.0.2.0.XOLCNXM.img
+scripts/verify-image.sh out/skyward-v0.5.1-onyx.5-OS4.0.2.0.XOLCNXM.img
 ```
 
 Windows 上有三个容易踩的点，脚本已经处理：`dlltool` 的系统临时目录不可写（改用仓库内 `tmp/`）、MSYS 的 `link.exe` 遮蔽 MSVC 链接器（强制 gnu 宿主工具链）、上游 `ramdisk.rs` 里有 Unix-only 代码（补丁 0001 用 `#[cfg(unix)]` 围起来）。

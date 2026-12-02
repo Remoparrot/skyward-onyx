@@ -1,9 +1,9 @@
 diff --git a/crates/skyward/src/root.rs b/crates/skyward/src/root.rs
 new file mode 100644
-index 0000000..db44cd0
+index 0000000..7eaf5b6
 --- /dev/null
 +++ b/crates/skyward/src/root.rs
-@@ -0,0 +1,2806 @@
+@@ -0,0 +1,2874 @@
 +//! One-click Root: patch the boot slot's kernel with KernelPatch's `kptools`,
 +//! keep the superkey that the patch obeys, and seed the SukiSU Nova manager
 +//! into `/data/app` for the package manager to take over on the next boot.
@@ -688,19 +688,23 @@ index 0000000..db44cd0
 +    if kernel_su {
 +        return enable_kernel_su(ctx, options, &plan, progress);
 +    }
++    let mut early = Vec::new();
 +    if options.install_manager {
-+        ensure!(
-+            ctx.data_app.is_dir(),
-+            "the data partition is not open ({} is missing); open it before enabling Root with the manager",
-+            ctx.data_app.display()
-+        );
++        // Root itself does not need the data partition; the manager does.
++        // Try to open it now, so a closed /data is known before the kernel
++        // is patched rather than after; if it stays closed the manager is
++        // skipped at the end and the outcome says why.
++        if let Err(e) = open_data_for_manager(ctx) {
++            early.push(format!("the manager will not be installed: {e:#}"));
++        }
 +        verify_manager_apk(ctx)?;
 +    }
++
 +    fs::create_dir_all(&ctx.root).with_context(|| format!("make the workspace {}", ctx.root.display()))?;
 +    set_mode(&ctx.root, ROOT_DIR_MODE)?;
 +    ensure_executable(&ctx.kptools)?;
 +
-+    let mut notes = Vec::new();
++    let mut notes = early;
 +    let kptools_version = match tool_version(ctx) {
 +        Ok(version) => version,
 +        Err(e) => {
@@ -769,7 +773,16 @@ index 0000000..db44cd0
 +
 +    let manager = if options.install_manager {
 +        progress(RootStage::InstallingManager { done: 0, total: MANAGER_APK_LEN });
-+        Some(install_manager(ctx, progress).with_context(|| "install the SukiSU Nova manager")?)
++        // Root is written by now: a manager that will not install is told
++        // here and retried from the page's own button, not turned into a
++        // failed Root.
++        match install_manager(ctx, progress) {
++            Ok(manager) => Some(manager),
++            Err(e) => {
++                notes.push(format!("the SukiSU Nova manager was not installed: {e:#}"));
++                None
++            }
++        }
 +    } else {
 +        None
 +    };
@@ -822,12 +835,12 @@ index 0000000..db44cd0
 +    plan: &Plan,
 +    progress: &mut dyn FnMut(RootStage),
 +) -> Result<Outcome> {
++    let mut early = Vec::new();
 +    if options.install_manager {
-+        ensure!(
-+            ctx.data_app.is_dir(),
-+            "the data partition is not open ({} is missing); open it before enabling Root with the manager",
-+            ctx.data_app.display()
-+        );
++        // As in `enable`: the manager needs /data, the root does not.
++        if let Err(e) = open_data_for_manager(ctx) {
++            early.push(format!("the manager will not be installed: {e:#}"));
++        }
 +        verify_manager_apk(ctx)?;
 +    }
 +    fs::create_dir_all(&ctx.root).with_context(|| format!("make the workspace {}", ctx.root.display()))?;
@@ -845,7 +858,7 @@ index 0000000..db44cd0
 +    .map(|stdout| stdout.lines().next().unwrap_or_default().trim().to_string())
 +    .unwrap_or_default();
 +
-+    let mut notes = Vec::new();
++    let mut notes = early;
 +    let mut backups: Vec<(SlotPlan, PathBuf, String)> = Vec::new();
 +    let mut patched_sha256 = Vec::new();
 +    let mut done_slots = Vec::new();
@@ -898,7 +911,13 @@ index 0000000..db44cd0
 +
 +    let manager = if options.install_manager {
 +        progress(RootStage::InstallingManager { done: 0, total: MANAGER_APK_LEN });
-+        Some(install_manager(ctx, progress).with_context(|| "install the SukiSU Nova manager")?)
++        match install_manager(ctx, progress) {
++            Ok(manager) => Some(manager),
++            Err(e) => {
++                notes.push(format!("the SukiSU Nova manager was not installed: {e:#}"));
++                None
++            }
++        }
 +    } else {
 +        None
 +    };
@@ -1175,13 +1194,40 @@ index 0000000..db44cd0
 +
 +/// Install the manager APK into `/data/app`, atomically and completely, for
 +/// Android's package manager to take over on the next boot.
-+pub fn install_manager(ctx: &Context, progress: &mut dyn FnMut(RootStage)) -> Result<Manager> {
-+    let expected = verify_manager_apk(ctx)?;
++/// Open the data partition so the manager can be put where the phone's
++/// package manager looks for it.
++///
++/// This is the opening the decrypt page asks for, done here so that the
++/// manager does not depend on the user having visited that page first: the
++/// keys come from the secure world, and a phone whose data has no user
++/// credential behind it opens without anything being typed.
++fn open_data_for_manager(ctx: &Context) -> Result<()> {
++    if ctx.data_app.is_dir() {
++        return Ok(());
++    }
++    if let Err(why) = crate::decrypt::with_data_keys(skyward_crypto::data::open_without_credential) {
++        bail!(
++            "the data partition is closed ({} is missing) and did not open by itself: {why}. Open it on the decrypt page first",
++            ctx.data_app.display()
++        );
++    }
 +    ensure!(
 +        ctx.data_app.is_dir(),
-+        "the data partition is not open ({} is missing); open it before installing the manager",
++        "the data partition opened, but {} is still missing",
 +        ctx.data_app.display()
 +    );
++    Ok(())
++}
++
++pub fn install_manager(ctx: &Context, progress: &mut dyn FnMut(RootStage)) -> Result<Manager> {
++    let expected = verify_manager_apk(ctx)?;
++    // The package manager reads `/data/app` as `system` under the
++    // `apk_data_file` label. A folder left owned by root, or labelled with
++    // the domain that made it, is not the manager's folder as far as the
++    // boot scan is concerned — it is skipped, and the manager never shows
++    // up. So every entry gets the owner and label here that the package
++    // installer would give it.
++    open_data_for_manager(ctx)?;
 +    let stage_name = random_name(&random_bytes(32)?);
 +    let code_name = random_name(&random_bytes(32)?);
 +    let (stage, code) = code_paths(&ctx.data_app, &ctx.package, &stage_name, &code_name);
@@ -1189,9 +1235,13 @@ index 0000000..db44cd0
 +    progress(RootStage::InstallingManager { done: 0, total: expected });
 +    fs::create_dir(&stage).with_context(|| format!("make {}", stage.display()))?;
 +    set_mode(&stage, STAGE_DIR_MODE)?;
++    chown(&stage, SYSTEM_UID, SYSTEM_GID)?;
++    set_context(&stage, APK_CONTEXT)?;
 +    let result = (|| -> Result<()> {
 +        fs::create_dir(&code).with_context(|| format!("make {}", code.display()))?;
 +        set_mode(&code, CODE_DIR_MODE)?;
++        chown(&code, SYSTEM_UID, SYSTEM_GID)?;
++        set_context(&code, APK_CONTEXT)?;
 +        let mut source = File::open(&ctx.apk).with_context(|| format!("open {}", ctx.apk.display()))?;
 +        write_atomic_stream(&base, &mut source, expected, APK_MODE, &mut |done, total| {
 +            progress(RootStage::InstallingManager { done, total });
@@ -1207,6 +1257,19 @@ index 0000000..db44cd0
 +        );
 +        fsync_dir(&code);
 +        fsync_dir(&stage);
++        // The entry in `/data/app` is what the next boot's scan follows, so
++        // it is flushed too, and all three are read back: a folder that only
++        // looks written is the failure this guards against.
++        fsync_dir(&ctx.data_app);
++        for (path, wanted) in [(&stage, true), (&code, true), (&base, false)] {
++            let meta = fs::symlink_metadata(path)
++                .with_context(|| format!("read back {}", path.display()))?;
++            ensure!(
++                meta.is_dir() == wanted && (wanted || meta.len() == expected),
++                "{} is not what was just written",
++                path.display()
++            );
++        }
 +        Ok(())
 +    })();
 +    match result {
@@ -2004,7 +2067,12 @@ index 0000000..db44cd0
 +        use std::os::unix::ffi::OsStrExt;
 +        let c = std::ffi::CString::new(_path.as_os_str().as_bytes())
 +            .with_context(|| format!("{} holds a NUL", _path.display()))?;
-+        let value = _label.as_bytes();
++        // SELinux reads the value as a C string: the label goes with the
++        // terminator the kernel keeps, as `setfilecon` passes it. Without
++        // it the call is turned down on some kernels, and the package the
++        // label was for is never seen by the boot scan.
++        let mut value = _label.as_bytes().to_vec();
++        value.push(0);
 +        let rc = unsafe {
 +            libc::lsetxattr(
 +                c.as_ptr(),

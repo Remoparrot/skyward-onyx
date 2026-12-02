@@ -6,6 +6,27 @@
 
 ---
 
+## v0.5.1-onyx.5（2026-12-03 凌晨）
+
+**主题：修「一键 Root 后 SukiSU Nova 管理器不出现」（`/data/app` 写入链路）。**
+
+| 项 | 值 |
+| --- | --- |
+| 镜像 | `out/skyward-v0.5.1-onyx.5-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
+| SHA-256 | `4461465b880adc4e1f4ef286deae51481feea715b0e5500a3d753dbca381ca53` |
+| ramdisk | 62,985,005 字节（LZ4） |
+| 内含 skyward | 11,807,232 字节 · `61fff2fa5170fc96f7ab3b81b4f995ff53e993495e0efc321a0628d8cae1a954` |
+| 内含 system-init | 1,037,928 字节 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
+| 真机 | ⏳ 未上机：构建时两台设备都不在 |
+
+- **管理器写进 `/data/app` 的三处修正**（`crates/skyward/src/root.rs`）：`security.selinux` 标签按 C 字符串带 `\0` 写入（`setfilecon` 的写法；此前不带终止符，部分内核直接拒绝）；`~~<stage>` 与 `<包名>-<code>` 两个目录补上 `system:system` 属主与 `apk_data_file` 标签（此前只有 `base.apk` 有）；写完 `fsync` `/data/app` 父目录并把三个条目读回校验。
+- **Root 流程更稳**：装管理器前 `/data` 没打开时先用解密页同一套逻辑自动开；管理器装失败不再把整次 Root 判失败，结果页写明原因，之后可再点「安装 SukiSU Nova 管理器」重试。
+- **键盘长按删除**：行为不变（按住 ≥500ms 松手清空当前输入框，短按删一个字符），补两个单测（`a_held_delete_key_empties_the_field_it_types_into` / `a_tapped_delete_key_still_takes_one_character`）。
+- **浏览器**：与 `.4` 相同（AERA WPE；运行时首次打开下载 52,805,378 字节）。
+- **补丁**：`0006-ui`（多 `entry.rs` 单测）与 `0008-root`（本轮修正）重新生成；干净 `43ec6da` worktree 按序应用 `apply_fail=0`，与工作树逐文件比对 `missing 0 / different 0`。
+
+---
+
 ## v0.5.1-onyx.4（2026-12-02 深夜）
 
 **主题：浏览器下载列表与日志、键盘长按删除清空输入。**

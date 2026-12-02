@@ -1,8 +1,8 @@
 # 当前状态
 
 > 状态：**现行**
-> 最后更新：2026-12-02
-> 对应版本：`v0.5.1-onyx.4`
+> 最后更新：2026-12-03
+> 对应版本：`v0.5.1-onyx.5`
 > 上游基线：`kirklin/skyward` @ `43ec6da`（v0.5.1）+ 9 个补丁
 > 设备：Redmi Turbo 4 Pro（`onyx`）· 构建底包 OS4.0.2.0.XOLCNXM（Android 17）；真机系统已到 OS4.0.4.0.XOLCNXM
 > 结论：**镜像已构建、结构已校验；浏览器 / Root / 系统更新在 K70 同源验证，onyx 未刷入**
@@ -13,12 +13,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `v0.5.1-onyx.4`（上游 v0.5.1 + 9 个补丁：产物解包、机型表、官方卡刷包/自定义源、安装页、UI、运行时、Root、浏览器、文档） |
+| 版本 | `v0.5.1-onyx.5`（上游 v0.5.1 + 9 个补丁：产物解包、机型表、官方卡刷包/自定义源、安装页、UI、运行时、Root、浏览器、文档） |
 | 构建日期 | 2026-12-02 |
-| 镜像 | `skyward-v0.5.1-onyx.4-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
-| 镜像 SHA-256 | `1da231b94927137849050204601af8923cc6858c86eb0c47a09d67d5d4d82b48` |
-| ramdisk | 62,984,426 字节（LZ4） |
-| 内含 skyward / system-init | 11,806,304 · `f214e60f9b7530a011aef8d659fb363773d4e9784166535675dc47626a80eba8` / 1,037,928 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
+| 镜像 | `skyward-v0.5.1-onyx.5-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
+| 镜像 SHA-256 | `4461465b880adc4e1f4ef286deae51481feea715b0e5500a3d753dbca381ca53` |
+| ramdisk | 62,985,005 字节（LZ4） |
+| 内含 skyward / system-init | 11,807,232 · `61fff2fa5170fc96f7ab3b81b4f995ff53e993495e0efc321a0628d8cae1a954` / 1,037,928 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
 | 原厂 recovery | `recovery-stock-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 · `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
 | 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 0001–0010（9 个，无 0005） |
 | Root 资产 | `assets/root/`：`kptools` + `kpimg` + `sukisu-nova.apk`（12,016,450 字节）+ `libskyward_wpe_hook.so`（5,200 字节），构建时打进 ramdisk |
@@ -44,7 +44,8 @@
 | v0.3.1-onyx.1 | `27fbfc1c…cf5f` | 上游同步到 v0.3.1（UI 状态机拆分、`skyward-programs` 自动发现密钥服务、自带 `skyward-omapi`）；onyx 的 WLAN / 振动 / 锁屏模糊与滑块 / 首页读数 / 下载页全部移植；补丁 6 个；同日修复 keymint 因缺 `libvndksupport.so` 启动失败（库路径加安装系统 `/system/lib64` 与 bootstrap） |
 | v0.3.1-onyx.2 | `f1b7685e…7d38` | 旧版；安装期两处修复（补丁 7）：整包刷完自动把 Skyward 写回目标槽的 recovery 分区（不再被 update_engine 留下的只读标志挡住）、写入进度只按 payload 区间计数（不再一上来就 100%）；底包仍是 OS4.0.2.0 |
 | v0.3.1-onyx.3 | `a525afa9…0376` | `[backup] data_skipped = ["extm"]`（坑 33）修掉 data 备份必失败；版本号升到 0.3.1-onyx.3；其余与 onyx.2 相同 |
-| v0.5.1-onyx.4 | `1da231b9…2b48` | **当前**；浏览器下载列表/取消与 `/sdcard/Skyward/browser.log`、键盘长按删除清空；未上机 |
+| v0.5.1-onyx.5 | `4461465b…ca53` | **当前**；修「一键 Root 后 SukiSU Nova 管理器不出现」（`/data/app` 三处修正：SELinux 标签带终止符、目录补属主与标签、fsync 父目录）；管理器失败不再判 Root 失败；未上机 |
+| v0.5.1-onyx.4 | `1da231b9…2b48` | 上一版；浏览器下载列表/取消与 `/sdcard/Skyward/browser.log`、键盘长按删除清空；未上机 |
 | v0.5.1-onyx.3 | `d3c45522…0b42` | 版本号改由 `[device] version` 运行时提供（修 `.2` 显示成 `.1`）；其余与 `.2` 相同；onyx 未刷入 |
 | v0.5.1-onyx.2 | `0b7ea92a…dcac` | 浏览器紧凑栏/字体/fuxi hook/30fps、一键 Root 改 init_boot 优先 KernelSU LKM；onyx 未刷入，浏览器在 K70 同源验证 |
 | v0.5.1-onyx.1 | `3e98fa57…d637` | 整条线迁到上游 0.5.1（`43ec6da`，补丁换 9 个）：一键 Root（SukiSU Nova + KernelPatch）、浏览器（WPE 运行时首次使用下载）、系统更新（官方源 + 自定义源）、安装页（后台刷入 / 顶部进度条 / 滚动日志）、100% 修复；**只做编译与镜像结构校验，未刷机** |
@@ -211,7 +212,7 @@
 
 - [x] 镜像大小 104,857,600
 - [x] 镜像 SHA-256 与构建记录一致（`1da231b9…2b48`）
-- [x] ramdisk 62,952,659 字节、1,064 个 cpio 条目；解包后 `system/bin/recovery`、`skyward/system-init`、`skyward/device.toml`、`skyward/kptools`、`skyward/kpimg`、`skyward/sukisu-nova.apk` 都在
+- [x] ramdisk 62,985,005 字节、1,068 个 cpio 条目；解包后 `system/bin/recovery`、`skyward/system-init`、`skyward/device.toml`、`skyward/kptools`、`skyward/kpimg`、`skyward/sukisu-nova.apk` 都在
 - [x] `assets/root/` 三件与镜像内实际内容、`root.rs` 常量一致（长度/哈希不是配置项；`sukisu-nova.apk` 12,016,450 字节 · `1202adb8…ac85`）
 - [x] 一键 Root 镜像级离线校验（onyx 官方包 `boot.img` 上 `kptools -d/-p/-u` 通过）
 - [x] 原厂 recovery 的 sha256 与配置 `[stock] recovery` 一致（`ce538507…`）
@@ -222,6 +223,6 @@
 - [ ] 一键 Root 真机验证（boot 打补丁、原 boot 备份、`/data/app` 安装）
 - [ ] 浏览器运行时下载与渲染
 - [ ] 系统更新三条路径（官方接口 / 回退索引 / 自定义源；回退索引解析已离线核对，同源逻辑在 K70 真机发现新版本）
-- [x] `SHA256SUMS` 已按新产物重生成（`7ad6077a…` / `ce538507…`）
-- [x] `v0.5.1-onyx.4` tag 与 release（已发布）
+- [x] `SHA256SUMS` 已按新产物重生成（`4461465b…ca53` / `ce538507…`）
+- [x] `v0.5.1-onyx.5` tag 与 release（已发布）
 - [ ] AVB 2.0（明确不测试）
