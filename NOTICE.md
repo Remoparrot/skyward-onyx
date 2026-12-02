@@ -6,7 +6,7 @@
 
 - 项目：Skyward
 - 仓库：https://github.com/kirklin/skyward
-- 版本：v0.3.1（commit `bd34c05`，`chore: release 0.3.1`）
+- 版本：v0.5.1（commit `43ec6da`，`chore: release 0.5.1`）
 - 许可：GPL-3.0（本仓库的 `LICENSE` 即上游同一份 GPL-3.0）
 
 `patches/` 里的补丁是对上游源码的修改；`scripts/bootstrap.sh` 会取回固定版本的上游源码再应用补丁。发布镜像中包含的 `skyward` 二进制由这份「上游 + 补丁」编译而来。
