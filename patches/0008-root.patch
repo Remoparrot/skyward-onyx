@@ -1,0 +1,2412 @@
+diff --git a/crates/skyward/src/root.rs b/crates/skyward/src/root.rs
+new file mode 100644
+index 0000000..9703016
+--- /dev/null
++++ b/crates/skyward/src/root.rs
+@@ -0,0 +1,2389 @@
++//! One-click Root: patch the boot slot's kernel with KernelPatch's `kptools`,
++//! keep the superkey that the patch obeys, and seed the SukiSU Nova manager
++//! into `/data/app` for the package manager to take over on the next boot.
++//!
++//! The backend lives apart from the screens that drive it: the UI calls
++//! [`inspect`] to show what a phone would need, [`enable`] to do it, and
++//! [`disable`] to put the factory kernel back. Every long step reports a
++//! [`RootStage`] so a screen can draw the work while it runs; the heavy
++//! lifting stays here so it works through the worker as well as the screens.
++//!
++//! What it expects from the ramdisk the packer builds:
++//!
++//! * `/skyward/kptools` — SukiSU Nova's `libkptools.so` renamed, executable.
++//! * `/skyward/kpimg` — the kernel patch image paired with it.
++//! * `/skyward/sukisu-nova.apk` — the manager to install, byte for byte the
++//!   one the repository keeps in `assets/root/`.
++//!
++//! The workspaces (`/data/skyward/root`, or `/cache/skyward/root` when data
++//! has not been opened) hold the boot backups, the superkey and a JSON report
++//! of the last enable. The module is deliberately self-contained: apart from
++//! `anyhow` on every target it uses only the standard library and, on the
++//! phone, `libc` plus [`skyward_install::image::flash`] for the write-back
++//! that moves a signed image's AVB footer to the partition's end.
++
++use anyhow::{bail, ensure, Context as _, Result};
++use std::ffi::OsString;
++use std::fs::{self, File, OpenOptions};
++use std::io::{self, Read, Seek, SeekFrom, Write};
++use std::path::{Path, PathBuf};
++use std::process::{Command, Stdio};
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
++
++/// The folder the packer copies into the ramdisk.
++pub const RAMDISK: &str = "/skyward";
++/// The patcher, SukiSU Nova's `libkptools.so` renamed.
++pub const KTOOLS: &str = "/skyward/kptools";
++/// The kernel patch image paired with [`KTOOLS`].
++pub const KPIMG: &str = "/skyward/kpimg";
++/// The manager APK the packer copies into the ramdisk.
++pub const MANAGER_APK: &str = "/skyward/sukisu-nova.apk";
++/// Where the phone names its partitions.
++pub const BY_NAME: &str = "/dev/block/by-name";
++/// Root's workspace while `/data` is open.
++pub const DATA_ROOT: &str = "/data/skyward/root";
++/// Root's workspace while `/data` is not open.
++pub const CACHE_ROOT: &str = "/cache/skyward/root";
++/// Root's workspace with neither `/data` nor `/cache`: memory only, enough
++/// for the report and the superkey but not for a boot backup.
++pub const RAMDISK_ROOT: &str = "/skyward/root";
++/// Where Android's package manager keeps installed apps.
++pub const DATA_APP: &str = "/data/app";
++/// The manager's package.
++pub const PACKAGE: &str = "com.sukisu.nova";
++/// The manager APK's exact length, as `assets/root/sukisu-nova.apk`.
++pub const MANAGER_APK_LEN: u64 = 12_016_450;
++/// The manager APK's SHA-256, as `assets/root/sukisu-nova.apk`.
++pub const MANAGER_APK_SHA256: &str = "1202adb835a64d8b3df703da7884a2966f8728c131cffb29fb5f48d31d81ac85";
++/// The SELinux label the package manager expects on an APK under `/data/app`.
++pub const APK_CONTEXT: &str = "u:object_r:apk_data_file:s0";
++/// Android's `system` user and group.
++pub const SYSTEM_UID: u32 = 1000;
++/// Android's `system` group.
++pub const SYSTEM_GID: u32 = 1000;
++/// The mode an APK under `/data/app` carries.
++pub const APK_MODE: u32 = 0o644;
++/// The mode the package's own folder under `/data/app` carries.
++pub const CODE_DIR_MODE: u32 = 0o755;
++/// The mode the random folder above it carries.
++pub const STAGE_DIR_MODE: u32 = 0o771;
++/// The mode a workspace folder carries.
++pub const ROOT_DIR_MODE: u32 = 0o755;
++/// The superkey's length in bytes; saved as 32 hexadecimal characters, which
++/// fits `kptools`'s 64-byte key buffer (it keeps at most 63 characters).
++pub const SUPERKEY_LEN: usize = 16;
++
++/// Bytes read from a partition per step.
++const CHUNK: usize = 1 << 20;
++/// A boot image's fixed header size, and the kernel's offset in v3 and v4.
++const BOOT_HEADER_LEN: usize = 4096;
++/// A boot image's fixed header size, and the kernel's offset in v3 and v4.
++const V3_KERNEL_OFFSET: u64 = 4096;
++/// KernelPatch appends kpimg at this alignment inside the kernel.
++const KP_ALIGN: u64 = 4096;
++/// kpimg's leading bytes; the bundled file may carry its own but they are
++/// the same for the KernelPatch the tools and image are built from.
++const KP_MAGIC: &[u8; 8] = b"KP1158\0\0";
++/// An uncompressed arm64 `Image`'s magic, at offset 56 of the kernel.
++const ARM64_MAGIC: u32 = 0x644d_5241;
++/// The prefix Android's package manager gives a random stage folder.
++const STAGE_PREFIX: &str = "~~";
++/// The prefix Android's package manager gives a random code folder suffix.
++const CODE_PREFIX: &str = "-";
++/// Characters a generated folder name is made of.
++const NAME_ALPHABET: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
++/// Length of a generated folder name.
++const NAME_LEN: usize = 22;
++
++/// Which boot slots a job touches.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum Which {
++    /// Only the slot the phone booted from.
++    #[default]
++    Current,
++    /// Both slots, so a fallback boot stays rooted.
++    Both,
++}
++
++/// One step of a plan, for a screen to list before anything is written.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Step {
++    /// Read the slot's boot image and decide whether it can be patched.
++    Inspect,
++    /// Copy the slot's boot partition to the workspace.
++    BackUp,
++    /// Read or make the superkey the patch will obey.
++    Superkey,
++    /// Run `kptools -p` into a temporary image.
++    Patch,
++    /// Check the patched image's header, kernel and KernelPatch marker.
++    Verify,
++    /// Write the patched image to the slot's boot partition and read it back.
++    Write,
++    /// Install the manager APK into `/data/app`.
++    InstallManager,
++}
++
++/// What a slot's boot partition needs.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum State {
++    /// A boot image KernelPatch can patch.
++    Unpatched,
++    /// A boot image that already carries the patch.
++    Patched,
++    /// Something KernelPatch cannot patch; [`Inspection::reason`] says what.
++    Unsupported,
++}
++
++/// A boot image's header, the fields KernelPatch and this module care about.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct BootHeader {
++    /// The kernel's length, including anything appended to it.
++    pub kernel_size: u32,
++    /// The ramdisk's length.
++    pub ramdisk_size: u32,
++    /// 0 to 2 put the kernel after `page_size` bytes; 3 and 4 after 4096.
++    pub header_version: u32,
++    /// The header's page size for versions 0 to 2.
++    pub page_size: u32,
++    /// Where the kernel starts in the image.
++    pub kernel_offset: u64,
++}
++
++impl BootHeader {
++    /// The magic every Android boot image starts with.
++    pub const MAGIC: &'static [u8; 8] = b"ANDROID!";
++
++    /// Read a header out of the first bytes of an image.
++    pub fn parse(head: &[u8]) -> Result<Self> {
++        ensure!(
++            head.len() >= 44,
++            "a boot header is 44 bytes at least, and this one is {} bytes",
++            head.len()
++        );
++        ensure!(
++            &head[..8] == Self::MAGIC,
++            "the image does not start with ANDROID! (it starts with {:02x?})",
++            &head[..8]
++        );
++        let kernel_size = u32::from_le_bytes(head[8..12].try_into().unwrap());
++        let header_version = u32::from_le_bytes(head[40..44].try_into().unwrap());
++        ensure!(
++            header_version <= 10,
++            "boot header version {header_version} is newer than this module knows (up to 10)"
++        );
++        let (kernel_offset, ramdisk_size) = if header_version >= 3 {
++            // v3 moved the ramdisk's length into the field v1 and v2 called
++            // the kernel's address, and dropped the page size for 4096.
++            (V3_KERNEL_OFFSET, u32::from_le_bytes(head[12..16].try_into().unwrap()))
++        } else {
++            let page_size = u32::from_le_bytes(head[36..40].try_into().unwrap());
++            ensure!(
++                (2048..=65536).contains(&page_size) && page_size.is_power_of_two(),
++                "the boot header's page size {page_size} is not a power of two from 2048 to 65536"
++            );
++            (u64::from(page_size), u32::from_le_bytes(head[16..20].try_into().unwrap()))
++        };
++        let page_size = if header_version >= 3 { V3_KERNEL_OFFSET as u32 } else { kernel_offset as u32 };
++        Ok(Self { kernel_size, ramdisk_size, header_version, page_size, kernel_offset })
++    }
++
++    /// Read the header at the start of a file.
++    pub fn read(path: &Path) -> Result<Self> {
++        let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
++        Self::parse(&read_head(&mut f, path)?)
++    }
++
++    /// The last byte of the kernel.
++    pub fn kernel_end(&self) -> u64 {
++        self.kernel_offset + u64::from(self.kernel_size)
++    }
++}
++
++/// KernelPatch's own header, at the start of kpimg and therefore at the
++/// start of a patched kernel's appended payload.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Kpatch {
++    /// `major.minor.patch`, or `unknown` when kpimg left them unset.
++    pub version: String,
++    /// Where the payload starts, from the kernel's start.
++    pub offset: u64,
++    /// The payload's build time, as it recorded it.
++    pub compile_time: String,
++}
++
++/// What [`inspect`] found on the phone.
++#[derive(Clone, Debug)]
++pub struct Inspection {
++    /// The slot letter, `a` or `b`.
++    pub slot: String,
++    /// The slot suffix, `_a` or `_b`.
++    pub suffix: String,
++    /// The boot partition's device node.
++    pub boot: PathBuf,
++    /// The partition's size in bytes.
++    pub size: u64,
++    /// The parsed header, when the image starts like one.
++    pub header: Option<BootHeader>,
++    /// Whether the slot can be, already is, or cannot be patched.
++    pub state: State,
++    /// The KernelPatch payload, when the kernel carries one.
++    pub kpatch: Option<Kpatch>,
++    /// The ramdisk files the packer did not put in place.
++    pub missing: Vec<PathBuf>,
++    /// Why the slot is unsupported, when it is.
++    pub reason: Option<String>,
++}
++
++impl Inspection {
++    /// Whether the ramdisk carries every file Root reads.
++    pub fn packaged(&self) -> bool {
++        self.missing.is_empty()
++    }
++
++    /// A short phrase for a screen to show beside the slot.
++    pub fn summary(&self) -> String {
++        match self.state {
++            State::Unpatched => "ready to root".to_string(),
++            State::Patched => match &self.kpatch {
++                Some(k) if k.version != "unknown" => format!("rooted with KernelPatch {}", k.version),
++                _ => "rooted".to_string(),
++            },
++            State::Unsupported => self.reason.clone().unwrap_or_else(|| "unsupported boot image".to_string()),
++        }
++    }
++}
++
++/// One slot a [`Plan`] would patch.
++#[derive(Clone, Debug)]
++pub struct SlotPlan {
++    /// The slot letter, `a` or `b`.
++    pub slot: String,
++    /// The slot suffix, `_a` or `_b`.
++    pub suffix: String,
++    /// The boot partition's device node.
++    pub boot: PathBuf,
++    /// The partition's size in bytes.
++    pub size: u64,
++    /// The kernel's length as the header gives it.
++    pub kernel_size: u32,
++    /// The boot header's version.
++    pub header_version: u32,
++}
++
++/// What [`plan`] would do, before it does anything.
++#[derive(Clone, Debug)]
++pub struct Plan {
++    /// The slots to patch, in the order the job would take them.
++    pub slots: Vec<SlotPlan>,
++    /// Whether the manager would be installed at the end.
++    pub install_manager: bool,
++    /// The steps, in order.
++    pub steps: Vec<Step>,
++    /// The ramdisk files the packer did not put in place; a job refuses to
++    /// run with any of them missing.
++    pub missing: Vec<PathBuf>,
++}
++
++/// What [`enable`] should do.
++#[derive(Clone, Debug)]
++pub struct Options {
++    /// Which slots to patch.
++    pub which: Which,
++    /// Whether to install the manager into `/data/app` at the end.
++    pub install_manager: bool,
++}
++
++impl Default for Options {
++    fn default() -> Self {
++        Self { which: Which::Current, install_manager: true }
++    }
++}
++
++/// The manager [`install_manager`] put in place.
++#[derive(Clone, Debug)]
++pub struct Manager {
++    /// The package's code folder under `/data/app`.
++    pub code: PathBuf,
++    /// The APK inside it.
++    pub apk: PathBuf,
++    /// The APK's SHA-256.
++    pub sha256: String,
++}
++
++/// What [`enable`] did.
++#[derive(Clone, Debug)]
++pub struct Outcome {
++    /// The slots patched, in order.
++    pub slots: Vec<String>,
++    /// The backups the job kept, one per slot.
++    pub backups: Vec<PathBuf>,
++    /// The superkey the patch obeys, 32 hexadecimal characters.
++    pub superkey: String,
++    /// Where the superkey is saved.
++    pub superkey_path: PathBuf,
++    /// Whether the job made the superkey instead of reusing one.
++    pub superkey_created: bool,
++    /// The manager when it was installed.
++    pub manager: Option<Manager>,
++    /// The patched image's SHA-256 per slot, as read back from the phone.
++    pub patched_sha256: Vec<(String, String)>,
++    /// `kptools`'s version, when it could be read.
++    pub kptools_version: String,
++    /// The JSON report's path.
++    pub report: PathBuf,
++    /// What to tell the user afterwards.
++    pub notes: Vec<String>,
++    /// Whether the phone has to restart to run the patched kernel.
++    pub reboot_required: bool,
++}
++
++/// How [`disable`] put a slot's kernel back.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RestoreMethod {
++    /// The workspace's backup was written back.
++    Backup,
++    /// `kptools unpack`, `-u` and `repack` removed the patch.
++    Unpatch,
++}
++
++impl RestoreMethod {
++    /// The method as a report spells it.
++    pub fn as_str(self) -> &'static str {
++        match self {
++            Self::Backup => "backup",
++            Self::Unpatch => "unpatch",
++        }
++    }
++}
++
++/// One slot [`disable`] restored.
++#[derive(Clone, Debug)]
++pub struct Restore {
++    /// The slot letter.
++    pub slot: String,
++    /// The boot partition written.
++    pub boot: PathBuf,
++    /// The backup, when one was used.
++    pub backup: Option<PathBuf>,
++    /// The SHA-256 read back from the partition.
++    pub sha256: String,
++    /// How the kernel was put back.
++    pub method: RestoreMethod,
++}
++
++/// What [`disable`] did.
++#[derive(Clone, Debug)]
++pub struct DisableOutcome {
++    /// The slots restored, in order.
++    pub restored: Vec<Restore>,
++    /// What to tell the user afterwards.
++    pub notes: Vec<String>,
++}
++
++/// The stage a running Root job is at, for a screen to draw.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RootStage {
++    /// Reading the slot's boot image.
++    Inspecting,
++    /// Copying the boot partition to the workspace.
++    BackingUp {
++        /// Bytes copied so far.
++        done: u64,
++        /// Bytes to copy.
++        total: u64,
++    },
++    /// Reading or making the superkey.
++    MakingSuperkey,
++    /// Running `kptools -p`.
++    Patching,
++    /// Checking the patched image.
++    Verifying,
++    /// Writing the patched image and reading it back.
++    Writing {
++        /// Bytes written or read back so far.
++        done: u64,
++        /// Bytes this stage moves.
++        total: u64,
++    },
++    /// Writing the manager APK.
++    InstallingManager {
++        /// Bytes written so far.
++        done: u64,
++        /// Bytes to write.
++        total: u64,
++    },
++    /// Writing the report.
++    Recording,
++    /// Everything is done.
++    Done,
++}
++
++/// Where a job finds the phone and the files the packer left in the ramdisk.
++#[derive(Clone, Debug)]
++pub struct Context {
++    /// The workspace for backups, the superkey and reports.
++    pub root: PathBuf,
++    /// The folder of partition links.
++    pub by_name: PathBuf,
++    /// The patcher.
++    pub kptools: PathBuf,
++    /// The kernel patch image.
++    pub kpimg: PathBuf,
++    /// The manager APK.
++    pub apk: PathBuf,
++    /// Where Android keeps installed apps.
++    pub data_app: PathBuf,
++    /// The manager's package.
++    pub package: String,
++    /// Overrides the phone's slot suffix; tests use it.
++    pub slot: Option<String>,
++    /// How long one `kptools` run may take.
++    pub timeout: Duration,
++}
++
++impl Context {
++    /// The phone's paths, with a workspace that survives a restart when one
++    /// is open: `/data` first, `/cache` next, memory last.
++    pub fn system() -> Self {
++        let root = if is_mount_point(Path::new("/data")) {
++            PathBuf::from(DATA_ROOT)
++        } else if Path::new("/cache").is_dir() {
++            PathBuf::from(CACHE_ROOT)
++        } else {
++            PathBuf::from(RAMDISK_ROOT)
++        };
++        Self {
++            root,
++            by_name: PathBuf::from(BY_NAME),
++            kptools: PathBuf::from(KTOOLS),
++            kpimg: PathBuf::from(KPIMG),
++            apk: PathBuf::from(MANAGER_APK),
++            data_app: PathBuf::from(DATA_APP),
++            package: PACKAGE.to_string(),
++            slot: None,
++            timeout: Duration::from_secs(180),
++        }
++    }
++
++    /// A context with every path under `root`, for tests and for a job that
++    /// works on files rather than a phone.
++    pub fn at(root: impl Into<PathBuf>) -> Self {
++        let root = root.into();
++        Self {
++            by_name: root.join("by-name"),
++            root,
++            kptools: PathBuf::from(KTOOLS),
++            kpimg: PathBuf::from(KPIMG),
++            apk: PathBuf::from(MANAGER_APK),
++            data_app: PathBuf::from(DATA_APP),
++            package: PACKAGE.to_string(),
++            slot: None,
++            timeout: Duration::from_secs(180),
++        }
++    }
++}
++
++/// The phone's A/B slot suffix, `_a` or `_b`, from bootconfig or the kernel
++/// command line.
++pub fn slot_suffix() -> Option<String> {
++    let bootconfig = fs::read_to_string("/proc/bootconfig").unwrap_or_default();
++    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
++    parse_slot_suffix(&bootconfig, &cmdline)
++}
++
++/// Read a boot slot and say whether KernelPatch can be applied to it.
++pub fn inspect(ctx: &Context) -> Result<Inspection> {
++    let suffix = current_suffix(ctx)?;
++    let slot = suffix_letter(&suffix)?;
++    let (boot, _name) = boot_device(ctx, &slot)?;
++    let size = partition_size(&boot)?;
++    let missing = missing_tools(ctx);
++    let mut f = File::open(&boot).with_context(|| format!("open {}", boot.display()))?;
++    let head = read_head(&mut f, &boot)?;
++    let header = match BootHeader::parse(&head) {
++        Ok(header) => header,
++        Err(e) => {
++            return Ok(Inspection {
++                slot,
++                suffix,
++                boot,
++                size,
++                header: None,
++                state: State::Unsupported,
++                kpatch: None,
++                missing,
++                reason: Some(format!("{e:#}")),
++            });
++        }
++    };
++    if header.kernel_size == 0 {
++        return Ok(Inspection {
++            slot,
++            suffix,
++            boot,
++            size,
++            header: Some(header),
++            state: State::Unsupported,
++            kpatch: None,
++            missing,
++            reason: Some("the boot image holds no kernel (kernel_size is 0); the kernel lives in another partition, which KernelPatch does not patch".to_string()),
++        });
++    }
++    if header.kernel_end() > size {
++        return Ok(Inspection {
++            slot,
++            suffix,
++            boot,
++            size,
++            header: Some(header),
++            state: State::Unsupported,
++            kpatch: None,
++            missing,
++            reason: Some(format!(
++                "the header puts {} kernel bytes at {}, past the partition's {size} bytes",
++                header.kernel_size, header.kernel_offset
++            )),
++        });
++    }
++    if !kernel_is_arm64(&mut f, &header)? {
++        return Ok(Inspection {
++            slot,
++            suffix,
++            boot,
++            size,
++            header: Some(header),
++            state: State::Unsupported,
++            kpatch: None,
++            missing,
++            reason: Some("the kernel is not an uncompressed arm64 Image (no ARM\\x64 magic at offset 56), so KernelPatch cannot patch it".to_string()),
++        });
++    }
++    let kpatch = find_kpatch(&mut f, &header, &kpimg_magic(ctx))?;
++    Ok(Inspection {
++        slot,
++        suffix,
++        boot,
++        size,
++        header: Some(header),
++        state: if kpatch.is_some() { State::Patched } else { State::Unpatched },
++        kpatch,
++        missing,
++        reason: None,
++    })
++}
++
++/// Say what [`enable`] would do without writing anything.
++pub fn plan(ctx: &Context, options: &Options) -> Result<Plan> {
++    let first = inspect(ctx)?;
++    ensure!(
++        first.state != State::Patched,
++        "boot_{} already carries KernelPatch ({}); disable Root first",
++        first.slot,
++        first.summary()
++    );
++    ensure!(
++        first.state == State::Unpatched,
++        "boot_{} cannot take KernelPatch: {}",
++        first.slot,
++        first.reason.as_deref().unwrap_or("unsupported boot image")
++    );
++    let mut slots = vec![slot_plan(&first)?];
++    if options.which == Which::Both {
++        let other = other_suffix(&first.suffix)?;
++        let mut other_ctx = ctx.clone();
++        other_ctx.slot = Some(other);
++        let second = inspect(&other_ctx)?;
++        ensure!(
++            second.state != State::Patched,
++            "boot_{} already carries KernelPatch; disable Root on it first",
++            second.slot
++        );
++        ensure!(
++            second.state == State::Unpatched,
++            "boot_{} cannot take KernelPatch: {}",
++            second.slot,
++            second.reason.as_deref().unwrap_or("unsupported boot image")
++        );
++        slots.push(slot_plan(&second)?);
++    }
++    let mut missing = missing_tools(ctx);
++    if !options.install_manager {
++        missing.retain(|p| p != &ctx.apk);
++    }
++    let mut steps = vec![Step::Inspect];
++    for _ in 0..slots.len() {
++        steps.push(Step::BackUp);
++    }
++    steps.push(Step::Superkey);
++    for _ in 0..slots.len() {
++        steps.push(Step::Patch);
++        steps.push(Step::Verify);
++        steps.push(Step::Write);
++    }
++    if options.install_manager {
++        steps.push(Step::InstallManager);
++    }
++    Ok(Plan { slots, install_manager: options.install_manager, steps, missing })
++}
++
++/// Patch the slot's boot partition with KernelPatch, save the backup and the
++/// superkey, and install the manager.
++pub fn enable(ctx: &Context, options: &Options, progress: &mut dyn FnMut(RootStage)) -> Result<Outcome> {
++    progress(RootStage::Inspecting);
++    let plan = plan(ctx, options)?;
++    if !plan.missing.is_empty() {
++        bail!(
++            "one-click Root is not packaged: {} missing. The packer must copy the repository's assets/root/kptools, assets/root/kpimg and assets/root/sukisu-nova.apk into the ramdisk's /skyward folder{}",
++            list_paths(&plan.missing),
++            if options.install_manager { "" } else { " (the APK only when the manager is wanted)" }
++        );
++    }
++    if options.install_manager {
++        ensure!(
++            ctx.data_app.is_dir(),
++            "the data partition is not open ({} is missing); open it before enabling Root with the manager",
++            ctx.data_app.display()
++        );
++        verify_manager_apk(ctx)?;
++    }
++    fs::create_dir_all(&ctx.root).with_context(|| format!("make the workspace {}", ctx.root.display()))?;
++    set_mode(&ctx.root, ROOT_DIR_MODE)?;
++    ensure_executable(&ctx.kptools)?;
++
++    let mut notes = Vec::new();
++    let kptools_version = match tool_version(ctx) {
++        Ok(version) => version,
++        Err(e) => {
++            notes.push(format!("could not read the KernelPatch version: {e:#}"));
++            String::new()
++        }
++    };
++
++    let mut backups = Vec::with_capacity(plan.slots.len());
++    for slot in &plan.slots {
++        progress(RootStage::BackingUp { done: 0, total: slot.size });
++        let backup = backup_path(&ctx.root, &slot.slot);
++        let sha = backup_boot(&slot.boot, &backup, slot.size, progress)
++            .with_context(|| format!("back up boot_{} to {}", slot.slot, backup.display()))?;
++        let header = BootHeader::read(&backup).with_context(|| format!("read the backup {}", backup.display()))?;
++        ensure!(
++            header.kernel_size == slot.kernel_size,
++            "boot_{} changed while it was being backed up (kernel_size {} became {}); nothing was written, try again",
++            slot.slot,
++            slot.kernel_size,
++            header.kernel_size
++        );
++        check_kernel(ctx, &backup).with_context(|| format!("check boot_{}'s kernel", slot.slot))?;
++        backups.push((slot.clone(), backup, sha));
++    }
++
++    progress(RootStage::MakingSuperkey);
++    let (superkey, superkey_created) = load_or_make_superkey(&ctx.root)?;
++    let magic = kpimg_magic(ctx);
++    let mut patched_sha256 = Vec::with_capacity(plan.slots.len());
++    let mut done_slots = Vec::with_capacity(plan.slots.len());
++    for (slot, backup, backup_sha) in &backups {
++        progress(RootStage::Patching);
++        let patched = patched_path(&ctx.root, &slot.slot);
++        let _ = fs::remove_file(&patched);
++        run_kptools_patch(ctx, &backup, &superkey, &patched)
++            .with_context(|| format!("patch boot_{}", slot.slot))?;
++        progress(RootStage::Verifying);
++        let (len, sha) = verify_patched(&patched, slot, &magic)
++            .with_context(|| format!("check the patched image for boot_{}", slot.slot))?;
++        if let Err(e) = list_patches(ctx, &patched) {
++            notes.push(format!("kptools -l did not list the patch on boot_{}: {e:#}", slot.slot));
++        }
++        progress(RootStage::Writing { done: 0, total: len });
++        if let Err(e) = write_image(&patched, &slot.boot, len, progress) {
++            notes.push(restore_quietly(&ctx.root, slot, backup, backup_sha));
++            return Err(e).with_context(|| format!("write boot_{}", slot.slot));
++        }
++        let readback = hash_region(&slot.boot, len).with_context(|| format!("read boot_{} back", slot.slot))?;
++        if readback != sha {
++            notes.push(restore_quietly(&ctx.root, slot, backup, backup_sha));
++            bail!(
++                "boot_{} reads back {readback}, not the patched image's {sha}; the original boot was written back",
++                slot.slot
++            );
++        }
++        let _ = fs::remove_file(&patched);
++        patched_sha256.push((slot.slot.clone(), sha));
++        done_slots.push(slot.slot.clone());
++    }
++
++    let manager = if options.install_manager {
++        progress(RootStage::InstallingManager { done: 0, total: MANAGER_APK_LEN });
++        Some(install_manager(ctx, progress).with_context(|| "install the SukiSU Nova manager")?)
++    } else {
++        None
++    };
++
++    progress(RootStage::Recording);
++    let report = ctx.root.join("last.json");
++    let result = write_report(
++        ctx,
++        &superkey,
++        &kptools_version,
++        &backups
++            .iter()
++            .zip(&patched_sha256)
++            .map(|((slot, backup, backup_sha), (_, patched_sha))| {
++                (slot.slot.clone(), backup.clone(), backup_sha.clone(), patched_sha.clone())
++            })
++            .collect::<Vec<_>>(),
++        manager.as_ref(),
++    );
++    match result {
++        Ok(written) => notes.push(format!("the job's report is in {}", written.display())),
++        Err(e) => notes.push(format!("could not write {}: {e:#}", report.display())),
++    }
++
++    notes.push("keep the superkey: the patched kernel asks for it, and without it Root cannot be recovered".to_string());
++    notes.push("restart the phone to run the patched kernel".to_string());
++    progress(RootStage::Done);
++    Ok(Outcome {
++        slots: done_slots,
++        backups: backups.iter().map(|(_, path, _)| path.clone()).collect(),
++        superkey,
++        superkey_path: ctx.root.join("superkey"),
++        superkey_created,
++        manager,
++        patched_sha256,
++        kptools_version,
++        report,
++        notes,
++        reboot_required: true,
++    })
++}
++
++/// Put the factory kernel back: the workspace's backup when there is one,
++/// otherwise `kptools unpack`, `-u` and `repack`.
++pub fn disable(ctx: &Context, which: Which, progress: &mut dyn FnMut(RootStage)) -> Result<DisableOutcome> {
++    progress(RootStage::Inspecting);
++    let mut inspections = vec![inspect(ctx)?];
++    if which == Which::Both {
++        let other = other_suffix(&inspections[0].suffix)?;
++        let mut other_ctx = ctx.clone();
++        other_ctx.slot = Some(other);
++        inspections.push(inspect(&other_ctx)?);
++    }
++    let mut restored = Vec::new();
++    let mut notes = Vec::new();
++    for inspection in &inspections {
++        match inspection.state {
++            State::Unpatched => {
++                notes.push(format!("boot_{} carries no KernelPatch; nothing to restore", inspection.slot));
++                continue;
++            }
++            State::Unsupported => bail!(
++                "boot_{} cannot be restored: {}",
++                inspection.slot,
++                inspection.reason.as_deref().unwrap_or("unsupported boot image")
++            ),
++            State::Patched => {}
++        }
++        let backup = backup_path(&ctx.root, &inspection.slot);
++        let (image, scratch) = if backup.is_file() {
++            let (len, sha) = digest_file(&backup).with_context(|| format!("read the backup {}", backup.display()))?;
++            ensure!(
++                len == inspection.size,
++                "the backup {} holds {len} bytes, but boot_{} holds {}",
++                backup.display(),
++                inspection.slot,
++                inspection.size
++            );
++            let header = BootHeader::read(&backup).with_context(|| format!("read the backup {}", backup.display()))?;
++            ensure!(header.kernel_size > 0, "the backup {} holds no kernel", backup.display());
++            (
++                (backup.clone(), sha),
++                None,
++            )
++        } else {
++            notes.push(format!(
++                "no backup of boot_{} in {}; removing the patch with kptools",
++                inspection.slot,
++                backup.display()
++            ));
++            let (image, scratch) = unpatch(ctx, inspection, progress)?;
++            let (_, sha) = digest_file(&image).with_context(|| format!("read {}", image.display()))?;
++            ((image, sha), Some(scratch))
++        };
++        let (image, sha) = image;
++        let len = fs::metadata(&image).with_context(|| format!("measure {}", image.display()))?.len();
++        progress(RootStage::Writing { done: 0, total: len });
++        write_image(&image, &inspection.boot, len, progress)
++            .with_context(|| format!("restore boot_{}", inspection.slot))?;
++        let readback = hash_region(&inspection.boot, len).with_context(|| format!("read boot_{} back", inspection.slot))?;
++        ensure!(
++            readback == sha,
++            "boot_{} reads back {readback}, not {sha} from {}",
++            inspection.slot,
++            image.display()
++        );
++        if let Some(scratch) = scratch {
++            let _ = fs::remove_dir_all(&scratch);
++        }
++        restored.push(Restore {
++            slot: inspection.slot.clone(),
++            boot: inspection.boot.clone(),
++            backup: backup.is_file().then_some(backup),
++            sha256: readback,
++            method: if image.starts_with(&ctx.root) && image.file_name().is_some_and(|n| n == "new-boot.img") {
++                RestoreMethod::Unpatch
++            } else {
++                RestoreMethod::Backup
++            },
++        });
++    }
++    notes.push("restart the phone to boot the factory kernel".to_string());
++    Ok(DisableOutcome { restored, notes })
++}
++
++/// Install the manager APK into `/data/app`, atomically and completely, for
++/// Android's package manager to take over on the next boot.
++pub fn install_manager(ctx: &Context, progress: &mut dyn FnMut(RootStage)) -> Result<Manager> {
++    let expected = verify_manager_apk(ctx)?;
++    ensure!(
++        ctx.data_app.is_dir(),
++        "the data partition is not open ({} is missing); open it before installing the manager",
++        ctx.data_app.display()
++    );
++    let stage_name = random_name(&random_bytes(32)?);
++    let code_name = random_name(&random_bytes(32)?);
++    let (stage, code) = code_paths(&ctx.data_app, &ctx.package, &stage_name, &code_name);
++    let base = code.join("base.apk");
++    progress(RootStage::InstallingManager { done: 0, total: expected });
++    fs::create_dir(&stage).with_context(|| format!("make {}", stage.display()))?;
++    set_mode(&stage, STAGE_DIR_MODE)?;
++    let result = (|| -> Result<()> {
++        fs::create_dir(&code).with_context(|| format!("make {}", code.display()))?;
++        set_mode(&code, CODE_DIR_MODE)?;
++        let mut source = File::open(&ctx.apk).with_context(|| format!("open {}", ctx.apk.display()))?;
++        write_atomic_stream(&base, &mut source, expected, APK_MODE, &mut |done, total| {
++            progress(RootStage::InstallingManager { done, total });
++        })?;
++        chown(&base, SYSTEM_UID, SYSTEM_GID)?;
++        set_context(&base, APK_CONTEXT)?;
++        let (len, sha) = digest_file(&base).with_context(|| format!("read back {}", base.display()))?;
++        ensure!(
++            len == MANAGER_APK_LEN && sha == MANAGER_APK_SHA256,
++            "the APK written to {} is {len} bytes of {sha}, not the packaged {} bytes of {MANAGER_APK_SHA256}",
++            base.display(),
++            MANAGER_APK_LEN
++        );
++        fsync_dir(&code);
++        fsync_dir(&stage);
++        Ok(())
++    })();
++    match result {
++        Ok(()) => Ok(Manager { code, apk: base, sha256: MANAGER_APK_SHA256.to_string() }),
++        Err(e) => {
++            let _ = fs::remove_dir_all(&stage);
++            Err(e).with_context(|| format!("install {} under {}", ctx.package, stage.display()))
++        }
++    }
++}
++
++// ---------------------------------------------------------------- the phone
++
++/// The slot suffix a job works on: the context's override, else the phone's.
++fn current_suffix(ctx: &Context) -> Result<String> {
++    let suffix = match &ctx.slot {
++        Some(suffix) => suffix.clone(),
++        None => slot_suffix().context(
++            "the phone reports no A/B slot (androidboot.slot_suffix); one-click Root patches the boot partition and needs an A/B phone",
++        )?,
++    };
++    ensure!(suffix == "_a" || suffix == "_b", "the slot suffix {suffix:?} is neither _a nor _b");
++    Ok(suffix)
++}
++
++/// The letter in a slot suffix.
++fn suffix_letter(suffix: &str) -> Result<String> {
++    ensure!(suffix == "_a" || suffix == "_b", "the slot suffix {suffix:?} is neither _a nor _b");
++    Ok(suffix.trim_start_matches('_').to_string())
++}
++
++/// The other slot's suffix.
++fn other_suffix(suffix: &str) -> Result<String> {
++    match suffix {
++        "_a" => Ok("_b".to_string()),
++        "_b" => Ok("_a".to_string()),
++        other => bail!("the slot suffix {other:?} is neither _a nor _b"),
++    }
++}
++
++/// The boot partition of a slot, from the folder of links.
++fn boot_device(ctx: &Context, slot: &str) -> Result<(PathBuf, String)> {
++    let wanted = format!("boot_{slot}");
++    let mut seen = Vec::new();
++    let entries = fs::read_dir(&ctx.by_name)
++        .with_context(|| format!("read the partition links in {}", ctx.by_name.display()))?;
++    for entry in entries {
++        let entry = entry.with_context(|| format!("read a partition link in {}", ctx.by_name.display()))?;
++        let name = entry.file_name().to_string_lossy().into_owned();
++        if name == wanted {
++            return Ok((entry.path(), name));
++        }
++        if name.starts_with("boot_") {
++            seen.push(name);
++        }
++    }
++    seen.sort();
++    bail!(
++        "{} is missing (the phone has {})",
++        ctx.by_name.join(&wanted).display(),
++        if seen.is_empty() { "no boot slots".to_string() } else { seen.join(", ") }
++    )
++}
++
++/// The phone's partition size in bytes, from the block device when the
++/// kernel answers, else from the file's length.
++fn partition_size(path: &Path) -> Result<u64> {
++    #[cfg(target_os = "android")]
++    {
++        use std::os::unix::io::AsRawFd;
++        // _IOR(0x12, 114, size_t), as skyward-block reads it.
++        const BLKGETSIZE64: u32 = 0x8008_1272;
++        if let Ok(f) = File::open(path) {
++            let mut size: u64 = 0;
++            let rc = unsafe { libc::ioctl(f.as_raw_fd(), BLKGETSIZE64 as libc::c_int, &mut size as *mut u64) };
++            if rc == 0 {
++                return Ok(size);
++            }
++        }
++    }
++    Ok(fs::metadata(path).with_context(|| format!("stat {}", path.display()))?.len())
++}
++
++/// The ramdisk files the packer did not put in place.
++fn missing_tools(ctx: &Context) -> Vec<PathBuf> {
++    [&ctx.kptools, &ctx.kpimg, &ctx.apk]
++        .into_iter()
++        .filter(|path| !path.is_file())
++        .cloned()
++        .collect()
++}
++
++/// A comma-separated list of paths for an error message.
++fn list_paths(paths: &[PathBuf]) -> String {
++    paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
++}
++
++/// Make sure the ramdisk's kptools can be run.
++fn ensure_executable(_path: &Path) -> Result<()> {
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::PermissionsExt;
++        let meta = fs::metadata(_path).with_context(|| format!("stat {}", _path.display()))?;
++        let mode = meta.permissions().mode();
++        if mode & 0o111 == 0 {
++            let mut permissions = meta.permissions();
++            permissions.set_mode(mode | 0o111);
++            fs::set_permissions(_path, permissions)
++                .with_context(|| format!("make {} executable", _path.display()))?;
++        }
++    }
++    Ok(())
++}
++
++/// Whether `/data` (or any path) is a mount point of its own, read from the
++/// mount table.
++fn is_mount_point(path: &Path) -> bool {
++    match fs::read_to_string("/proc/self/mounts") {
++        Ok(mounts) => mount_point_in(&mounts, path),
++        Err(_) => false,
++    }
++}
++
++/// Whether a mount table names `path` as a mount point.
++fn mount_point_in(mounts: &str, path: &Path) -> bool {
++    mounts.lines().any(|line| {
++        let mut fields = line.split_whitespace();
++        let _device = fields.next();
++        fields.next().is_some_and(|mount| Path::new(mount) == path)
++    })
++}
++
++/// Parse the slot suffix out of `/proc/bootconfig` and `/proc/cmdline`.
++fn parse_slot_suffix(bootconfig: &str, cmdline: &str) -> Option<String> {
++    for line in bootconfig.lines() {
++        let Some((key, value)) = line.split_once('=') else { continue };
++        if key.trim() != "androidboot.slot_suffix" {
++            continue;
++        }
++        let value = value.trim().trim_matches('"').trim();
++        if value == "_a" || value == "_b" {
++            return Some(value.to_string());
++        }
++    }
++    for token in cmdline.split_whitespace() {
++        if let Some(value) = token.strip_prefix("androidboot.slot_suffix=") {
++            let value = value.trim_matches('"');
++            if value == "_a" || value == "_b" {
++                return Some(value.to_string());
++            }
++        }
++    }
++    None
++}
++
++// ----------------------------------------------------------- boot images
++
++/// Read up to a boot header's fixed size from a file.
++fn read_head(f: &mut File, path: &Path) -> Result<Vec<u8>> {
++    let mut buf = vec![0u8; BOOT_HEADER_LEN];
++    let mut n = 0;
++    while n < buf.len() {
++        let read = f.read(&mut buf[n..]).with_context(|| format!("read the header of {}", path.display()))?;
++        if read == 0 {
++            break;
++        }
++        n += read;
++    }
++    buf.truncate(n);
++    Ok(buf)
++}
++
++/// Whether the kernel at the header's offset starts with arm64's magic.
++fn kernel_is_arm64(f: &mut File, header: &BootHeader) -> Result<bool> {
++    f.seek(SeekFrom::Start(header.kernel_offset + 56)).with_context(|| "seek to the kernel's magic")?;
++    let mut magic = [0u8; 4];
++    match f.read_exact(&mut magic) {
++        Ok(()) => Ok(u32::from_le_bytes(magic) == ARM64_MAGIC),
++        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
++        Err(e) => Err(e).with_context(|| "read the kernel's magic"),
++    }
++}
++
++/// kpimg's leading bytes: the bundled file's when it is readable, else the
++/// constant this module was built against.
++fn kpimg_magic(ctx: &Context) -> [u8; 8] {
++    if let Ok(mut f) = File::open(&ctx.kpimg) {
++        let mut magic = [0u8; 8];
++        if f.read_exact(&mut magic).is_ok() && magic.starts_with(b"KP") {
++            return magic;
++        }
++    }
++    *KP_MAGIC
++}
++
++/// Find KernelPatch's payload inside a kernel by its magic, which only
++/// counts at the alignment kptools appends it with.
++fn find_kpatch(f: &mut File, header: &BootHeader, magic: &[u8; 8]) -> Result<Option<Kpatch>> {
++    let start = header.kernel_offset;
++    let end = header.kernel_end();
++    if header.kernel_size == 0 || start >= end {
++        return Ok(None);
++    }
++    let mut buf = vec![0u8; CHUNK];
++    let mut pos = start;
++    while pos < end {
++        let want = ((end - pos).min(CHUNK as u64)) as usize;
++        f.seek(SeekFrom::Start(pos)).with_context(|| format!("seek to {pos} in the kernel"))?;
++        f.read_exact(&mut buf[..want]).with_context(|| format!("read {want} kernel bytes at {pos}"))?;
++        if want >= magic.len() {
++            for at in 0..=(want - magic.len()) {
++                if &buf[at..at + magic.len()] != magic {
++                    continue;
++                }
++                let absolute = pos + at as u64;
++                if (absolute - start) % KP_ALIGN != 0 {
++                    continue;
++                }
++                return Ok(Some(read_kpatch_at(f, absolute, absolute - start)?));
++            }
++        }
++        if pos + want as u64 >= end {
++            break;
++        }
++        pos += (want - (magic.len() - 1)) as u64;
++    }
++    Ok(None)
++}
++
++/// Read the KernelPatch header at a payload's start.
++fn read_kpatch_at(f: &mut File, at: u64, offset: u64) -> Result<Kpatch> {
++    f.seek(SeekFrom::Start(at)).with_context(|| format!("seek to {at} in the kernel"))?;
++    let mut head = [0u8; 64];
++    let mut n = 0;
++    while n < head.len() {
++        let read = f.read(&mut head[n..]).with_context(|| format!("read the KernelPatch header at {at}"))?;
++        if read == 0 {
++            break;
++        }
++        n += read;
++    }
++    let version = if n >= 12 && head[8..12] != [0xff; 4] {
++        format!("{}.{}.{}", head[11], head[10], head[9])
++    } else {
++        "unknown".to_string()
++    };
++    let compile_time = if n > 24 {
++        let raw = &head[24..n.min(48)];
++        let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
++        String::from_utf8_lossy(&raw[..end]).trim().to_string()
++    } else {
++        String::new()
++    };
++    Ok(Kpatch { version, offset, compile_time })
++}
++
++/// The slot's plan entry, or an explanation why it has none.
++fn slot_plan(inspection: &Inspection) -> Result<SlotPlan> {
++    let header = inspection
++        .header
++        .with_context(|| format!("boot_{} has no readable header", inspection.slot))?;
++    Ok(SlotPlan {
++        slot: inspection.slot.clone(),
++        suffix: inspection.suffix.clone(),
++        boot: inspection.boot.clone(),
++        size: inspection.size,
++        kernel_size: header.kernel_size,
++        header_version: header.header_version,
++    })
++}
++
++// ------------------------------------------------------------------ kptools
++
++/// Have `kptools` read the kernel's symbols: a kernel it cannot read is one it
++/// cannot patch, so this catches an unsupported kernel before anything is
++/// written. The dump itself is not kept (it is huge).
++fn check_kernel(ctx: &Context, image: &Path) -> Result<()> {
++    let args = vec![
++        OsString::from("-d"),
++        OsString::from("-i"),
++        image.as_os_str().to_os_string(),
++    ];
++    run_tool(&ctx.kptools, &args, None, &ctx.root.join("tmp"), ctx.timeout)
++        .with_context(|| format!("run kptools -d on {}", image.display()))?;
++    Ok(())
++}
++
++/// Run `kptools -p` on the backed-up boot image into `out`.
++fn run_kptools_patch(ctx: &Context, input: &Path, superkey: &str, out: &Path) -> Result<()> {
++    let args = vec![
++        OsString::from("-p"),
++        OsString::from("-i"),
++        input.as_os_str().to_os_string(),
++        OsString::from("-k"),
++        ctx.kpimg.as_os_str().to_os_string(),
++        OsString::from("-s"),
++        OsString::from(superkey),
++        OsString::from("-o"),
++        out.as_os_str().to_os_string(),
++    ];
++    run_tool(&ctx.kptools, &args, None, &ctx.root.join("tmp"), ctx.timeout).map(|_| ())
++}
++
++/// Ask `kptools` to list the patch inside an image.
++fn list_patches(ctx: &Context, image: &Path) -> Result<String> {
++    let args = vec![
++        OsString::from("-i"),
++        image.as_os_str().to_os_string(),
++        OsString::from("-l"),
++    ];
++    run_tool(&ctx.kptools, &args, None, &ctx.root.join("tmp"), ctx.timeout)
++}
++
++/// `kptools`'s version, and the kpimg version beside it.
++fn tool_version(ctx: &Context) -> Result<String> {
++    let args = vec![
++        OsString::from("-v"),
++        OsString::from("-k"),
++        ctx.kpimg.as_os_str().to_os_string(),
++    ];
++    let stdout = run_tool(&ctx.kptools, &args, None, &ctx.root.join("tmp"), ctx.timeout)?;
++    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
++    Ok(line.chars().take(200).collect())
++}
++
++/// Run a tool with its output in files (so a talkative child cannot block on
++/// a full pipe), waiting at most `timeout`.
++fn run_tool(
++    program: &Path,
++    args: &[OsString],
++    cwd: Option<&Path>,
++    scratch: &Path,
++    timeout: Duration,
++) -> Result<String> {
++    fs::create_dir_all(scratch).with_context(|| format!("make {}", scratch.display()))?;
++    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
++    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
++    let out_path = scratch.join(format!("tool-{sequence}.out"));
++    let err_path = scratch.join(format!("tool-{sequence}.err"));
++    let out = OpenOptions::new()
++        .create(true)
++        .truncate(true)
++        .write(true)
++        .open(&out_path)
++        .with_context(|| format!("make {}", out_path.display()))?;
++    let err = OpenOptions::new()
++        .create(true)
++        .truncate(true)
++        .write(true)
++        .open(&err_path)
++        .with_context(|| format!("make {}", err_path.display()))?;
++    let mut command = Command::new(program);
++    command
++        .args(args)
++        .stdin(Stdio::null())
++        .stdout(Stdio::from(out))
++        .stderr(Stdio::from(err));
++    if let Some(dir) = cwd {
++        command.current_dir(dir);
++    }
++    let mut child = command
++        .spawn()
++        .with_context(|| format!("run {} (is the ramdisk's copy executable?)", program.display()))?;
++    let started = Instant::now();
++    let status = loop {
++        match child.try_wait().with_context(|| format!("wait for {}", program.display()))? {
++            Some(status) => break status,
++            None if started.elapsed() >= timeout => {
++                let _ = child.kill();
++                let _ = child.wait();
++                let stdout = read_lossy(&out_path);
++                let stderr = read_lossy(&err_path);
++                let _ = fs::remove_file(&out_path);
++                let _ = fs::remove_file(&err_path);
++                bail!(
++                    "{} timed out after {} s; stdout: {}; stderr: {}",
++                    display_command(program, args),
++                    timeout.as_secs(),
++                    tail(&stdout),
++                    tail(&stderr)
++                );
++            }
++            None => std::thread::sleep(Duration::from_millis(50)),
++        }
++    };
++    let stdout = read_lossy(&out_path);
++    let stderr = read_lossy(&err_path);
++    let _ = fs::remove_file(&out_path);
++    let _ = fs::remove_file(&err_path);
++    ensure!(
++        status.success(),
++        "{} failed ({status}); stdout: {}; stderr: {}",
++        display_command(program, args),
++        tail(&stdout),
++        tail(&stderr)
++    );
++    Ok(stdout)
++}
++
++/// A command as an error message spells it.
++fn display_command(program: &Path, args: &[OsString]) -> String {
++    let mut text = program.display().to_string();
++    for arg in args {
++        text.push(' ');
++        text.push_str(&arg.to_string_lossy());
++    }
++    text
++}
++
++/// A file's text, lossily.
++fn read_lossy(path: &Path) -> String {
++    fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
++}
++
++/// The end of a long output, for an error message.
++fn tail(text: &str) -> String {
++    let text = text.trim();
++    let count = text.chars().count();
++    if count <= 2000 {
++        return text.to_string();
++    }
++    text.chars().skip(count - 2000).collect::<String>().trim().to_string()
++}
++
++// --------------------------------------------------------------- superkey
++
++/// Read the workspace's superkey, or make and save one.
++fn load_or_make_superkey(root: &Path) -> Result<(String, bool)> {
++    let path = root.join("superkey");
++    if path.is_file() {
++        let text = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
++        let key = text.trim().to_ascii_lowercase();
++        ensure!(
++            valid_superkey(&key),
++            "{} does not hold a 64-character hexadecimal superkey; move it away to make a new one",
++            path.display()
++        );
++        return Ok((key, false));
++    }
++    let key = hex_lower(&random_bytes(SUPERKEY_LEN)?);
++    write_atomic(&path, key.as_bytes(), 0o644)
++        .with_context(|| format!("save the superkey to {}", path.display()))?;
++    Ok((key, true))
++}
++
++/// Whether a string is 32 hexadecimal characters.
++fn valid_superkey(key: &str) -> bool {
++    key.len() == SUPERKEY_LEN * 2 && key.bytes().all(|b| b.is_ascii_hexdigit())
++}
++
++/// Random bytes from the kernel's pool, or from a clock and a counter on a
++/// host without `/dev/urandom` (tests only).
++#[cfg(unix)]
++fn random_bytes(len: usize) -> Result<Vec<u8>> {
++    let mut f = File::open("/dev/urandom").with_context(|| "open /dev/urandom")?;
++    let mut bytes = vec![0u8; len];
++    f.read_exact(&mut bytes).with_context(|| "read /dev/urandom")?;
++    Ok(bytes)
++}
++
++#[cfg(not(unix))]
++fn random_bytes(len: usize) -> Result<Vec<u8>> {
++    let mut bytes = Vec::with_capacity(len);
++    let mut counter = 0u64;
++    while bytes.len() < len {
++        let mut hasher = Sha256::new();
++        hasher.update(&now_nanos().to_le_bytes());
++        hasher.update(&std::process::id().to_le_bytes());
++        hasher.update(&counter.to_le_bytes());
++        bytes.extend_from_slice(&hasher.finish());
++        counter += 1;
++    }
++    bytes.truncate(len);
++    Ok(bytes)
++}
++
++/// Lowercase hexadecimal.
++fn hex_lower(bytes: &[u8]) -> String {
++    const DIGITS: &[u8; 16] = b"0123456789abcdef";
++    let mut text = String::with_capacity(bytes.len() * 2);
++    for byte in bytes {
++        text.push(DIGITS[(byte >> 4) as usize] as char);
++        text.push(DIGITS[(byte & 0xf) as usize] as char);
++    }
++    text
++}
++
++// ------------------------------------------------------ writing and backup
++
++/// A backup's path in the workspace.
++fn backup_path(root: &Path, slot: &str) -> PathBuf {
++    root.join(format!("boot-{slot}.img.bak"))
++}
++
++/// A patched image's temporary path in the workspace.
++fn patched_path(root: &Path, slot: &str) -> PathBuf {
++    root.join(format!("boot-{slot}.patched.img"))
++}
++
++/// Copy a boot partition to a backup, then rename it into place.
++fn backup_boot(boot: &Path, dest: &Path, size: u64, progress: &mut dyn FnMut(RootStage)) -> Result<String> {
++    let tmp = tmp_path(dest);
++    let result = (|| -> Result<String> {
++        let mut source = File::open(boot).with_context(|| format!("open {}", boot.display()))?;
++        let mut sink = create_file(&tmp)?;
++        let mut hasher = Sha256::new();
++        let mut buf = vec![0u8; CHUNK];
++        let mut done = 0u64;
++        while done < size {
++            let want = ((size - done).min(CHUNK as u64)) as usize;
++            source.read_exact(&mut buf[..want]).with_context(|| format!("read {} bytes of {}", want, boot.display()))?;
++            sink.write_all(&buf[..want]).with_context(|| format!("write {}", tmp.display()))?;
++            hasher.update(&buf[..want]);
++            done += want as u64;
++            progress(RootStage::BackingUp { done, total: size });
++        }
++        sink.sync_all().with_context(|| format!("flush {}", tmp.display()))?;
++        drop(sink);
++        set_mode(&tmp, 0o600)?;
++        replace(&tmp, dest)?;
++        Ok(hex_lower(&hasher.finish()))
++    })();
++    if result.is_err() {
++        let _ = fs::remove_file(&tmp);
++    }
++    result
++}
++
++/// Copy a whole partition into a scratch file.
++fn copy_device(boot: &Path, dest: &Path, size: u64, progress: &mut dyn FnMut(RootStage)) -> Result<()> {
++    let mut source = File::open(boot).with_context(|| format!("open {}", boot.display()))?;
++    let mut sink = create_file(dest)?;
++    let mut buf = vec![0u8; CHUNK];
++    let mut done = 0u64;
++    while done < size {
++        let want = ((size - done).min(CHUNK as u64)) as usize;
++        source.read_exact(&mut buf[..want]).with_context(|| format!("read {} bytes of {}", want, boot.display()))?;
++        sink.write_all(&buf[..want]).with_context(|| format!("write {}", dest.display()))?;
++        done += want as u64;
++        progress(RootStage::BackingUp { done, total: size });
++    }
++    sink.sync_all().with_context(|| format!("flush {}", dest.display()))?;
++    Ok(())
++}
++
++/// Check a patched image before it is written: a boot image whose kernel is
++/// an arm64 Image with KernelPatch's payload appended.
++fn verify_patched(path: &Path, slot: &SlotPlan, magic: &[u8; 8]) -> Result<(u64, String)> {
++    let size = fs::metadata(path).with_context(|| format!("measure {}", path.display()))?.len();
++    ensure!(
++        size <= slot.size,
++        "the patched image is {size} bytes, more than the {} boot_{} holds",
++        slot.size,
++        slot.slot
++    );
++    let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
++    let header = BootHeader::parse(&read_head(&mut f, path)?)
++        .with_context(|| format!("{} is not a boot image", path.display()))?;
++    ensure!(header.kernel_size > 0, "the patched image holds no kernel");
++    ensure!(
++        header.header_version == slot.header_version,
++        "the patched image's header version {} is not boot_{}'s {}",
++        header.header_version,
++        slot.slot,
++        slot.header_version
++    );
++    ensure!(
++        header.kernel_size >= slot.kernel_size,
++        "the patched image's kernel is {} bytes, smaller than boot_{}'s {}",
++        header.kernel_size,
++        slot.slot,
++        slot.kernel_size
++    );
++    ensure!(
++        kernel_is_arm64(&mut f, &header)?,
++        "the patched kernel is not an uncompressed arm64 Image"
++    );
++    find_kpatch(&mut f, &header, magic)?
++        .with_context(|| format!("the patched image has no KernelPatch marker; {} did not patch the kernel", path.display()))?;
++    let (_, sha) = digest_file(path)?;
++    Ok((size, sha))
++}
++
++/// The kernel's SHA-256 over `len` bytes of a file or partition.
++fn hash_region(path: &Path, len: u64) -> Result<String> {
++    let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
++    let mut hasher = Sha256::new();
++    let mut buf = vec![0u8; CHUNK];
++    let mut left = len;
++    while left > 0 {
++        let want = (left.min(CHUNK as u64)) as usize;
++        f.read_exact(&mut buf[..want]).with_context(|| format!("read {} bytes of {}", want, path.display()))?;
++        hasher.update(&buf[..want]);
++        left -= want as u64;
++    }
++    Ok(hex_lower(&hasher.finish()))
++}
++
++/// Write an image to a boot partition and read it back, moving a signed
++/// image's AVB footer to the partition's end as fastboot does.
++fn write_image(image: &Path, device: &Path, len: u64, progress: &mut dyn FnMut(RootStage)) -> Result<()> {
++    #[cfg(target_os = "android")]
++    {
++        let mut source = File::open(image).with_context(|| format!("open {}", image.display()))?;
++        let mut report = |done: u64, total: u64| progress(RootStage::Writing { done, total });
++        skyward_install::image::flash(&mut source, len, &[device.to_path_buf()], &mut report)
++            .with_context(|| format!("write {}", device.display()))?;
++        Ok(())
++    }
++    #[cfg(not(target_os = "android"))]
++    {
++        let mut source = File::open(image).with_context(|| format!("open {}", image.display()))?;
++        let mut sink = OpenOptions::new()
++            .read(true)
++            .write(true)
++            .open(device)
++            .with_context(|| format!("open {}", device.display()))?;
++        let mut buf = vec![0u8; CHUNK];
++        let mut done = 0u64;
++        while done < len {
++            let want = ((len - done).min(CHUNK as u64)) as usize;
++            source.read_exact(&mut buf[..want]).with_context(|| format!("read {}", image.display()))?;
++            sink.write_all(&buf[..want]).with_context(|| format!("write {}", device.display()))?;
++            done += want as u64;
++            progress(RootStage::Writing { done, total: len });
++        }
++        sink.sync_all().with_context(|| format!("flush {}", device.display()))?;
++        Ok(())
++    }
++}
++
++/// Write a slot's backup back after a failed patch, and describe what
++/// happened for the outcome's notes.
++fn restore_quietly(root: &Path, slot: &SlotPlan, backup: &Path, backup_sha: &str) -> String {
++    let result = write_image(backup, &slot.boot, slot.size, &mut |_| {})
++        .and_then(|()| hash_region(&slot.boot, slot.size))
++        .and_then(|readback| {
++            ensure!(
++                readback == backup_sha,
++                "the backup reads back {readback}, not {backup_sha}"
++            );
++            Ok(readback)
++        });
++    match result {
++        Ok(_) => format!(
++            "boot_{} was written back from {} ({})",
++            slot.slot,
++            backup.strip_prefix(root).unwrap_or(backup).display(),
++            "the original kernel"
++        ),
++        Err(e) => format!(
++            "boot_{} could not be written back from {}: {e:#}; flash a factory boot image before restarting",
++            slot.slot,
++            backup.display()
++        ),
++    }
++}
++
++// ---------------------------------------------------------------- manager
++
++/// Check the packaged APK against the length and hash the repository ships.
++fn verify_manager_apk(ctx: &Context) -> Result<u64> {
++    let (len, sha) = digest_file(&ctx.apk).with_context(|| {
++        format!(
++            "read the manager APK at {} (the packer must copy assets/root/sukisu-nova.apk into the ramdisk at {MANAGER_APK})",
++            ctx.apk.display()
++        )
++    })?;
++    ensure!(
++        len == MANAGER_APK_LEN,
++        "the manager APK at {} is {len} bytes, not the packaged {MANAGER_APK_LEN}",
++        ctx.apk.display()
++    );
++    ensure!(
++        sha == MANAGER_APK_SHA256,
++        "the manager APK at {} has SHA-256 {sha}, not the packaged {MANAGER_APK_SHA256}; repack it from assets/root/sukisu-nova.apk",
++        ctx.apk.display()
++    );
++    Ok(len)
++}
++
++/// Android's layout for an app's code: a random stage folder under
++/// `/data/app` holding a package folder with a random suffix.
++fn code_paths(app: &Path, package: &str, stage_name: &str, code_name: &str) -> (PathBuf, PathBuf) {
++    let stage = app.join(format!("{STAGE_PREFIX}{stage_name}"));
++    let code = stage.join(format!("{package}{CODE_PREFIX}{code_name}"));
++    (stage, code)
++}
++
++/// A random folder name, as Android's package manager makes them.
++fn random_name(bytes: &[u8]) -> String {
++    bytes
++        .iter()
++        .take(NAME_LEN)
++        .map(|byte| NAME_ALPHABET[(*byte as usize) % NAME_ALPHABET.len()] as char)
++        .collect()
++}
++
++/// Give an entry an SELinux label.
++fn set_context(_path: &Path, _label: &str) -> Result<()> {
++    #[cfg(target_os = "android")]
++    {
++        use std::os::unix::ffi::OsStrExt;
++        let c = std::ffi::CString::new(_path.as_os_str().as_bytes())
++            .with_context(|| format!("{} holds a NUL", _path.display()))?;
++        let value = _label.as_bytes();
++        let rc = unsafe {
++            libc::lsetxattr(
++                c.as_ptr(),
++                c"security.selinux".as_ptr(),
++                value.as_ptr().cast(),
++                value.len(),
++                0,
++            )
++        };
++        if rc != 0 {
++            return Err(io::Error::last_os_error()).with_context(|| format!("label {} {_label}", _path.display()));
++        }
++    }
++    Ok(())
++}
++
++/// Give an entry an owner.
++fn chown(_path: &Path, _uid: u32, _gid: u32) -> Result<()> {
++    #[cfg(target_os = "android")]
++    {
++        use std::os::unix::ffi::OsStrExt;
++        let c = std::ffi::CString::new(_path.as_os_str().as_bytes())
++            .with_context(|| format!("{} holds a NUL", _path.display()))?;
++        if unsafe { libc::chown(c.as_ptr(), _uid, _gid) } != 0 {
++            return Err(io::Error::last_os_error())
++                .with_context(|| format!("chown {} to {_uid}:{_gid}", _path.display()));
++        }
++    }
++    Ok(())
++}
++
++/// Set an entry's mode where the system has modes.
++fn set_mode(_path: &Path, _mode: u32) -> Result<()> {
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::PermissionsExt;
++        fs::set_permissions(_path, fs::Permissions::from_mode(_mode))
++            .with_context(|| format!("set the mode of {}", _path.display()))?;
++    }
++    Ok(())
++}
++
++/// Flush a folder's own entries, best effort: the files inside are flushed
++/// before they are renamed into place.
++fn fsync_dir(_path: &Path) {
++    #[cfg(unix)]
++    {
++        if let Ok(f) = File::open(_path) {
++            let _ = f.sync_all();
++        }
++    }
++}
++
++// --------------------------------------------------------- files and JSON
++
++/// The sibling a file is written to before it is renamed into place.
++fn tmp_path(path: &Path) -> PathBuf {
++    let name = path
++        .file_name()
++        .map(|name| name.to_string_lossy().into_owned())
++        .unwrap_or_else(|| "file".to_string());
++    path.with_file_name(format!("{name}.tmp"))
++}
++
++/// Create a file that only its owner can read yet.
++fn create_file(path: &Path) -> Result<File> {
++    let mut options = OpenOptions::new();
++    options.write(true).create(true).truncate(true);
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::OpenOptionsExt;
++        options.mode(0o600);
++    }
++    options.open(path).with_context(|| format!("create {}", path.display()))
++}
++
++/// Write `len` bytes from `source` to `path` atomically: a sibling temporary
++/// file, flushed, then renamed over the destination.
++fn write_atomic_stream(
++    path: &Path,
++    source: &mut dyn Read,
++    len: u64,
++    mode: u32,
++    progress: &mut dyn FnMut(u64, u64),
++) -> Result<()> {
++    if let Some(parent) = path.parent() {
++        fs::create_dir_all(parent).with_context(|| format!("make {}", parent.display()))?;
++    }
++    let tmp = tmp_path(path);
++    let result = (|| -> Result<()> {
++        let mut sink = create_file(&tmp)?;
++        let mut buf = vec![0u8; CHUNK];
++        let mut done = 0u64;
++        while done < len {
++            let want = ((len - done).min(CHUNK as u64)) as usize;
++            source
++                .read_exact(&mut buf[..want])
++                .with_context(|| format!("read {want} bytes for {}", path.display()))?;
++            sink.write_all(&buf[..want]).with_context(|| format!("write {}", tmp.display()))?;
++            done += want as u64;
++            progress(done, len);
++        }
++        sink.sync_all().with_context(|| format!("flush {}", tmp.display()))?;
++        drop(sink);
++        set_mode(&tmp, mode)?;
++        replace(&tmp, path)
++    })();
++    if result.is_err() {
++        let _ = fs::remove_file(&tmp);
++    }
++    result
++}
++
++/// Write bytes to a path atomically.
++fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
++    let mut cursor = io::Cursor::new(bytes);
++    write_atomic_stream(path, &mut cursor, bytes.len() as u64, mode, &mut |_, _| {})
++}
++
++/// Rename a temporary file over its destination.
++fn replace(tmp: &Path, dest: &Path) -> Result<()> {
++    #[cfg(windows)]
++    if dest.exists() {
++        // Windows refuses to rename over a file; the phone never takes this
++        // path, so the removal is only for a test host.
++        fs::remove_file(dest).with_context(|| format!("remove {}", dest.display()))?;
++    }
++    fs::rename(tmp, dest).with_context(|| format!("rename {} to {}", tmp.display(), dest.display()))?;
++    if let Some(parent) = dest.parent() {
++        fsync_dir(parent);
++    }
++    Ok(())
++}
++
++/// A file's length and SHA-256.
++fn digest_file(path: &Path) -> Result<(u64, String)> {
++    let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
++    let mut hasher = Sha256::new();
++    let mut buf = vec![0u8; CHUNK];
++    let mut len = 0u64;
++    loop {
++        let read = f.read(&mut buf).with_context(|| format!("read {}", path.display()))?;
++        if read == 0 {
++            break;
++        }
++        hasher.update(&buf[..read]);
++        len += read as u64;
++    }
++    Ok((len, hex_lower(&hasher.finish())))
++}
++
++/// Write the job's report, without the superkey itself.
++fn write_report(
++    ctx: &Context,
++    superkey: &str,
++    kptools_version: &str,
++    boots: &[(String, PathBuf, String, String)],
++    manager: Option<&Manager>,
++) -> Result<PathBuf> {
++    let mut text = String::from("{\n");
++    text.push_str(&format!("  \"at\": {},\n", now_secs()));
++    text.push_str(&format!("  \"package\": {},\n", json_string(&ctx.package)));
++    text.push_str(&format!(
++        "  \"superkey_sha256\": {},\n",
++        json_string(&hex_lower(&Sha256::digest(superkey.as_bytes())))
++    ));
++    text.push_str(&format!("  \"kptools_version\": {},\n", json_string(kptools_version)));
++    text.push_str("  \"boots\": [\n");
++    for (index, (slot, backup, backup_sha, patched_sha)) in boots.iter().enumerate() {
++        text.push_str(&format!(
++            "    {{\"slot\": {}, \"backup\": {}, \"backup_sha256\": {}, \"patched_sha256\": {}}}",
++            json_string(slot),
++            json_string(&backup.to_string_lossy()),
++            json_string(backup_sha),
++            json_string(patched_sha)
++        ));
++        text.push_str(if index + 1 == boots.len() { "\n" } else { ",\n" });
++    }
++    text.push_str("  ],\n");
++    match manager {
++        Some(manager) => text.push_str(&format!(
++            "  \"manager\": {{\"code\": {}, \"apk\": {}, \"sha256\": {}}},\n",
++            json_string(&manager.code.to_string_lossy()),
++            json_string(&manager.apk.to_string_lossy()),
++            json_string(&manager.sha256)
++        )),
++        None => text.push_str("  \"manager\": null,\n"),
++    }
++    text.push_str("  \"reboot_required\": true\n}\n");
++    let path = ctx.root.join("last.json");
++    write_atomic(&path, text.as_bytes(), 0o644)
++        .with_context(|| format!("write {}", path.display()))?;
++    Ok(path)
++}
++
++/// Escape a string as JSON, quotes and all.
++fn json_string(value: &str) -> String {
++    let mut text = String::with_capacity(value.len() + 2);
++    text.push('"');
++    for c in value.chars() {
++        match c {
++            '"' => text.push_str("\\\""),
++            '\\' => text.push_str("\\\\"),
++            '\n' => text.push_str("\\n"),
++            '\r' => text.push_str("\\r"),
++            '\t' => text.push_str("\\t"),
++            c if (c as u32) < 0x20 => text.push_str(&format!("\\u{:04x}", c as u32)),
++            c => text.push(c),
++        }
++    }
++    text.push('"');
++    text
++}
++
++/// Seconds since the Unix epoch.
++fn now_secs() -> u64 {
++    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default()
++}
++
++#[cfg(not(unix))]
++fn now_nanos() -> u128 {
++    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default()
++}
++
++// ------------------------------------------------------------------ unpatch
++
++/// Remove KernelPatch from a boot image the long way: unpack it, strip the
++/// patch from the kernel, repack it.
++fn unpatch(ctx: &Context, inspection: &Inspection, progress: &mut dyn FnMut(RootStage)) -> Result<(PathBuf, PathBuf)> {
++    let scratch = ctx.root.join("unpatch").join(format!("boot-{}", inspection.slot));
++    let _ = fs::remove_dir_all(&scratch);
++    fs::create_dir_all(&scratch).with_context(|| format!("make {}", scratch.display()))?;
++    let copy = scratch.join("boot.img");
++    progress(RootStage::BackingUp { done: 0, total: inspection.size });
++    copy_device(&inspection.boot, &copy, inspection.size, progress)
++        .with_context(|| format!("copy boot_{} to {}", inspection.slot, copy.display()))?;
++    let logs = scratch.join("logs");
++    let unpack = run_tool(
++        &ctx.kptools,
++        &[OsString::from("unpack"), copy.as_os_str().to_os_string()],
++        Some(&scratch),
++        &logs,
++        ctx.timeout,
++    )
++    .with_context(|| "unpack the boot image with kptools")?;
++    let kernel = scratch.join("kernel");
++    ensure!(
++        kernel.is_file(),
++        "kptools unpack left no kernel file: {}",
++        tail(&unpack)
++    );
++    run_tool(
++        &ctx.kptools,
++        &[
++            OsString::from("-u"),
++            OsString::from("-i"),
++            OsString::from("kernel"),
++            OsString::from("-o"),
++            OsString::from("kernel.orig"),
++        ],
++        Some(&scratch),
++        &logs,
++        ctx.timeout,
++    )
++    .with_context(|| "strip the KernelPatch patch from the unpacked kernel")?;
++    let original = scratch.join("kernel.orig");
++    ensure!(original.is_file(), "kptools -u left no kernel.orig");
++    let repack = scratch.join("repack");
++    fs::create_dir_all(&repack).with_context(|| format!("make {}", repack.display()))?;
++    fs::copy(&original, repack.join("kernel"))
++        .with_context(|| format!("copy {} into {}", original.display(), repack.display()))?;
++    run_tool(
++        &ctx.kptools,
++        &[OsString::from("repack"), copy.as_os_str().to_os_string()],
++        Some(&repack),
++        &logs,
++        ctx.timeout,
++    )
++    .with_context(|| "repack the kernel into a boot image")?;
++    let new = repack.join("new-boot.img");
++    ensure!(new.is_file(), "kptools repack left no new-boot.img");
++    let header = BootHeader::read(&new).with_context(|| format!("read {}", new.display()))?;
++    ensure!(header.kernel_size > 0, "the repacked image holds no kernel");
++    if let Some(version) = &inspection.header {
++        ensure!(
++            header.header_version == version.header_version,
++            "the repacked image's header version {} is not boot_{}'s {}",
++            header.header_version,
++            inspection.slot,
++            version.header_version
++        );
++    }
++    let mut f = File::open(&new).with_context(|| format!("open {}", new.display()))?;
++    ensure!(
++        find_kpatch(&mut f, &header, &kpimg_magic(ctx))?.is_none(),
++        "the repacked image still carries KernelPatch's marker"
++    );
++    Ok((new, scratch))
++}
++
++// ------------------------------------------------------------------ SHA-256
++
++/// SHA-256, self-contained so the module does not depend on a hash crate.
++struct Sha256 {
++    state: [u32; 8],
++    block: [u8; 64],
++    used: usize,
++    len: u64,
++}
++
++impl Sha256 {
++    fn new() -> Self {
++        Self {
++            state: [
++                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
++            ],
++            block: [0u8; 64],
++            used: 0,
++            len: 0,
++        }
++    }
++
++    fn digest(data: &[u8]) -> [u8; 32] {
++        let mut hasher = Self::new();
++        hasher.update(data);
++        hasher.finish()
++    }
++
++    fn update(&mut self, mut data: &[u8]) {
++        self.len = self.len.wrapping_add(data.len() as u64);
++        if self.used > 0 {
++            let take = (64 - self.used).min(data.len());
++            self.block[self.used..self.used + take].copy_from_slice(&data[..take]);
++            self.used += take;
++            data = &data[take..];
++            if self.used == 64 {
++                let block = self.block;
++                self.compress(&block);
++                self.used = 0;
++            }
++        }
++        while data.len() >= 64 {
++            let mut block = [0u8; 64];
++            block.copy_from_slice(&data[..64]);
++            self.compress(&block);
++            data = &data[64..];
++        }
++        if !data.is_empty() {
++            self.block[..data.len()].copy_from_slice(data);
++            self.used = data.len();
++        }
++    }
++
++    fn finish(mut self) -> [u8; 32] {
++        let bits = self.len.wrapping_mul(8);
++        self.block[self.used] = 0x80;
++        self.used += 1;
++        if self.used > 56 {
++            self.block[self.used..].fill(0);
++            let block = self.block;
++            self.compress(&block);
++            self.used = 0;
++        }
++        self.block[self.used..56].fill(0);
++        self.block[56..64].copy_from_slice(&bits.to_be_bytes());
++        let block = self.block;
++        self.compress(&block);
++        let mut out = [0u8; 32];
++        for (index, word) in self.state.iter().enumerate() {
++            out[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
++        }
++        out
++    }
++
++    fn compress(&mut self, block: &[u8; 64]) {
++        const K: [u32; 64] = [
++            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
++        ];
++        let mut w = [0u32; 64];
++        for (index, word) in w.iter_mut().take(16).enumerate() {
++            *word = u32::from_be_bytes([
++                block[index * 4],
++                block[index * 4 + 1],
++                block[index * 4 + 2],
++                block[index * 4 + 3],
++            ]);
++        }
++        for index in 16..64 {
++            let s0 = w[index - 15].rotate_right(7) ^ w[index - 15].rotate_right(18) ^ (w[index - 15] >> 3);
++            let s1 = w[index - 2].rotate_right(17) ^ w[index - 2].rotate_right(19) ^ (w[index - 2] >> 10);
++            w[index] = w[index - 16]
++                .wrapping_add(s0)
++                .wrapping_add(w[index - 7])
++                .wrapping_add(s1);
++        }
++        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
++        for index in 0..64 {
++            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
++            let ch = (e & f) ^ (!e & g);
++            let temp1 = h
++                .wrapping_add(s1)
++                .wrapping_add(ch)
++                .wrapping_add(K[index])
++                .wrapping_add(w[index]);
++            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
++            let maj = (a & b) ^ (a & c) ^ (b & c);
++            let temp2 = s0.wrapping_add(maj);
++            h = g;
++            g = f;
++            f = e;
++            e = d.wrapping_add(temp1);
++            d = c;
++            c = b;
++            b = a;
++            a = temp1.wrapping_add(temp2);
++        }
++        self.state[0] = self.state[0].wrapping_add(a);
++        self.state[1] = self.state[1].wrapping_add(b);
++        self.state[2] = self.state[2].wrapping_add(c);
++        self.state[3] = self.state[3].wrapping_add(d);
++        self.state[4] = self.state[4].wrapping_add(e);
++        self.state[5] = self.state[5].wrapping_add(f);
++        self.state[6] = self.state[6].wrapping_add(g);
++        self.state[7] = self.state[7].wrapping_add(h);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::{AtomicU64, Ordering};
++
++    /// A folder of its own for a test.
++    fn scratch(test: &str) -> PathBuf {
++        static NEXT: AtomicU64 = AtomicU64::new(0);
++        let dir = std::env::temp_dir().join(format!(
++            "skyward-root-{test}-{}-{}",
++            std::process::id(),
++            NEXT.fetch_add(1, Ordering::Relaxed)
++        ));
++        if dir.exists() {
++            let _ = fs::remove_dir_all(&dir);
++        }
++        fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn put_u32(at: usize, value: u32, bytes: &mut [u8]) {
++        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
++    }
++
++    /// A v3 boot image with `kernel` after its header.
++    fn boot_v3(kernel: &[u8]) -> Vec<u8> {
++        let mut image = vec![0u8; BOOT_HEADER_LEN + kernel.len()];
++        image[..8].copy_from_slice(BootHeader::MAGIC);
++        put_u32(8, kernel.len() as u32, &mut image);
++        put_u32(12, 0x20_0000, &mut image);
++        put_u32(40, 4, &mut image);
++        image[BOOT_HEADER_LEN..].copy_from_slice(kernel);
++        image
++    }
++
++    /// An arm64 kernel of `len` bytes, with the Image magic where a kernel
++    /// puts it.
++    fn arm64_kernel(len: usize) -> Vec<u8> {
++        let mut kernel = vec![0u8; len.max(64)];
++        kernel[56..60].copy_from_slice(&ARM64_MAGIC.to_le_bytes());
++        kernel
++    }
++
++    /// A kernel carrying KernelPatch's payload at `at`.
++    fn kpatched_kernel(len: usize, at: usize) -> Vec<u8> {
++        let mut kernel = arm64_kernel(len);
++        kernel[at..at + 8].copy_from_slice(KP_MAGIC);
++        kernel[at + 8..at + 12].copy_from_slice(&[0x00, 0x00, 0x0e, 0x00]);
++        kernel[at + 24..at + 29].copy_from_slice(b"12:00");        kernel
++    }
++
++    fn context(dir: &Path) -> Context {
++        Context {
++            root: dir.join("root"),
++            by_name: dir.join("by-name"),
++            kptools: dir.join("skyward/kptools"),
++            kpimg: dir.join("skyward/kpimg"),
++            apk: dir.join("skyward/sukisu-nova.apk"),
++            data_app: dir.join("data/app"),
++            package: PACKAGE.to_string(),
++            slot: Some("_a".to_string()),
++            timeout: Duration::from_secs(5),
++        }
++    }
++
++    /// A context with a fake `boot_a` holding `image`.
++    fn context_with_boot(dir: &Path, image: &[u8]) -> Context {
++        fs::create_dir_all(dir.join("by-name")).unwrap();
++        fs::write(dir.join("by-name/boot_a"), image).unwrap();
++        context(dir)
++    }
++
++    #[test]
++    fn a_v3_header_finds_the_kernel_at_4096() {
++        let image = boot_v3(&arm64_kernel(4096));
++        let header = BootHeader::parse(&image[..BOOT_HEADER_LEN]).unwrap();
++        assert_eq!(header.kernel_size, 4096);
++        assert_eq!(header.ramdisk_size, 0x20_0000);
++        assert_eq!(header.header_version, 4);
++        assert_eq!(header.kernel_offset, 4096);
++        assert_eq!(header.kernel_end(), 8192);
++    }
++
++    #[test]
++    fn a_v0_header_finds_the_kernel_after_its_page() {
++        let mut image = vec![0u8; 2048 + 4096];
++        image[..8].copy_from_slice(BootHeader::MAGIC);
++        put_u32(8, 4096, &mut image);
++        put_u32(16, 0x30_0000, &mut image);
++        put_u32(36, 2048, &mut image);
++        put_u32(40, 0, &mut image);
++        let header = BootHeader::parse(&image[..BOOT_HEADER_LEN]).unwrap();
++        assert_eq!(header.kernel_offset, 2048);
++        assert_eq!(header.ramdisk_size, 0x30_0000);
++        assert_eq!(header.page_size, 2048);
++    }
++
++    #[test]
++    fn a_header_that_does_not_start_like_a_boot_image_is_refused() {
++        let mut image = boot_v3(&arm64_kernel(64));
++        image[..8].copy_from_slice(b"NOTABOOT");
++        let error = BootHeader::parse(&image[..BOOT_HEADER_LEN]).unwrap_err();
++        assert!(format!("{error:#}").contains("ANDROID!"));
++    }
++
++    #[test]
++    fn a_header_with_an_impossible_page_size_is_refused() {
++        let mut image = vec![0u8; BOOT_HEADER_LEN];
++        image[..8].copy_from_slice(BootHeader::MAGIC);
++        put_u32(8, 4096, &mut image);
++        put_u32(36, 3000, &mut image);
++        put_u32(40, 0, &mut image);
++        assert!(BootHeader::parse(&image).is_err());
++    }
++
++    #[test]
++    fn kpatch_is_found_only_at_the_alignment_kptools_uses() {
++        let dir = scratch("kpatch");
++        let image = boot_v3(&kpatched_kernel(8192, 4096));
++        let path = dir.join("boot.img");
++        fs::write(&path, &image).unwrap();
++        let header = BootHeader::parse(&image[..BOOT_HEADER_LEN]).unwrap();
++        let mut f = File::open(&path).unwrap();
++        let found = find_kpatch(&mut f, &header, KP_MAGIC).unwrap().unwrap();
++        assert_eq!(found.offset, 4096);
++        assert_eq!(found.version, "0.14.0");
++        assert_eq!(found.compile_time, "12:00");
++    }
++
++    #[test]
++    fn kpatch_off_its_alignment_is_not_mistaken_for_one() {
++        let dir = scratch("kpatch-unaligned");
++        let image = boot_v3(&kpatched_kernel(8192, 4000));
++        let path = dir.join("boot.img");
++        fs::write(&path, &image).unwrap();
++        let header = BootHeader::parse(&image[..BOOT_HEADER_LEN]).unwrap();
++        let mut f = File::open(&path).unwrap();
++        assert!(find_kpatch(&mut f, &header, KP_MAGIC).unwrap().is_none());
++    }
++
++    #[test]
++    fn inspect_reports_an_unpatched_boot_slot() {
++        let dir = scratch("inspect-unpatched");
++        let ctx = context_with_boot(&dir, &boot_v3(&arm64_kernel(4096)));
++        let inspection = inspect(&ctx).unwrap();
++        assert_eq!(inspection.state, State::Unpatched);
++        assert_eq!(inspection.slot, "a");
++        assert_eq!(inspection.suffix, "_a");
++        assert!(inspection.kpatch.is_none());
++        assert!(!inspection.packaged());
++    }
++
++    #[test]
++    fn inspect_reports_a_patched_boot_slot() {
++        let dir = scratch("inspect-patched");
++        let ctx = context_with_boot(&dir, &boot_v3(&kpatched_kernel(8192, 4096)));
++        let inspection = inspect(&ctx).unwrap();
++        assert_eq!(inspection.state, State::Patched);
++        assert_eq!(inspection.kpatch.as_ref().unwrap().version, "0.14.0");
++        assert!(inspection.summary().contains("0.14.0"));
++    }
++
++    #[test]
++    fn inspect_says_why_a_kernel_less_boot_image_cannot_be_rooted() {
++        let dir = scratch("inspect-empty");
++        let mut image = vec![0u8; BOOT_HEADER_LEN];
++        image[..8].copy_from_slice(BootHeader::MAGIC);
++        put_u32(8, 0, &mut image);
++        put_u32(40, 4, &mut image);
++        let ctx = context_with_boot(&dir, &image);
++        let inspection = inspect(&ctx).unwrap();
++        assert_eq!(inspection.state, State::Unsupported);
++        assert!(inspection.reason.unwrap().contains("kernel_size"));
++    }
++
++    #[test]
++    fn inspect_says_why_a_compressed_kernel_cannot_be_rooted() {
++        let dir = scratch("inspect-compressed");
++        let mut kernel = vec![0u8; 4096];
++        kernel[56..60].copy_from_slice(b"BZh9");
++        let ctx = context_with_boot(&dir, &boot_v3(&kernel));
++        let inspection = inspect(&ctx).unwrap();
++        assert_eq!(inspection.state, State::Unsupported);
++        assert!(inspection.reason.unwrap().contains("arm64"));
++    }
++
++    #[test]
++    fn plan_refuses_to_enable_over_an_existing_patch() {
++        let dir = scratch("plan-patched");
++        let ctx = context_with_boot(&dir, &boot_v3(&kpatched_kernel(8192, 4096)));
++        let error = plan(&ctx, &Options::default()).unwrap_err();
++        assert!(format!("{error:#}").contains("already carries KernelPatch"));
++    }
++
++    #[test]
++    fn enable_refuses_when_the_ramdisk_is_not_packaged() {
++        let dir = scratch("enable-unpackaged");
++        let ctx = context_with_boot(&dir, &boot_v3(&arm64_kernel(4096)));
++        let mut stages = Vec::new();
++        let error = enable(&ctx, &Options::default(), &mut |stage| stages.push(stage)).unwrap_err();
++        let text = format!("{error:#}");
++        assert!(text.contains("not packaged"), "{text}");
++        assert!(text.contains("kptools"), "{text}");
++        assert_eq!(stages, vec![RootStage::Inspecting]);
++    }
++
++    #[test]
++    fn a_plan_lists_every_step_once_per_slot() {
++        let dir = scratch("plan-steps");
++        let ctx = context_with_boot(&dir, &boot_v3(&arm64_kernel(4096)));
++        let plan = plan(&ctx, &Options::default()).unwrap();
++        assert_eq!(plan.slots.len(), 1);
++        assert_eq!(
++            plan.steps,
++            vec![Step::Inspect, Step::BackUp, Step::Superkey, Step::Patch, Step::Verify, Step::Write, Step::InstallManager]
++        );
++        assert!(plan.missing.contains(&ctx.kptools));
++    }
++
++    #[test]
++    fn manager_folders_are_named_the_way_android_names_them() {
++        let app = Path::new("/data/app");
++        let (stage, code) = code_paths(app, PACKAGE, "Stage1", "Code1");
++        assert_eq!(stage.file_name().unwrap(), "~~Stage1");
++        assert!(stage.starts_with(app));
++        assert!(code.starts_with(&stage));
++        assert_eq!(code.file_name().unwrap(), "com.sukisu.nova-Code1");
++    }
++
++    #[test]
++    fn random_names_are_alphanumeric_and_22_long() {
++        let name = random_name(&[0xaa; 32]);
++        assert_eq!(name.len(), NAME_LEN);
++        assert!(name.chars().all(|c| c.is_ascii_alphanumeric()));
++        assert_ne!(name, random_name(&[0x55; 32]));
++    }
++
++    #[test]
++    fn a_superkey_is_32_hexadecimal_characters() {
++        let key = hex_lower(&[0xab; SUPERKEY_LEN]);
++        assert_eq!(key.len(), 2 * SUPERKEY_LEN);
++        assert_eq!(key.len(), 32);
++        assert!(valid_superkey(&key));
++        assert!(!valid_superkey("nope"));
++        assert!(!valid_superkey(&"g".repeat(32)));
++    }
++
++    #[test]
++    fn an_atomic_write_replaces_the_old_file_and_leaves_no_temporary() {
++        let dir = scratch("atomic");
++        let path = dir.join("superkey");
++        write_atomic(&path, b"one", 0o644).unwrap();
++        assert_eq!(fs::read_to_string(&path).unwrap(), "one");
++        write_atomic(&path, b"two", 0o644).unwrap();
++        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
++        assert!(!tmp_path(&path).exists());
++    }
++
++    #[test]
++    fn a_failed_atomic_write_keeps_the_old_file() {
++        struct Flaky {
++            data: Vec<u8>,
++            pos: usize,
++        }
++        impl Read for Flaky {
++            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
++                if self.pos >= self.data.len() {
++                    return Err(io::Error::new(io::ErrorKind::Other, "simulated read failure"));
++                }
++                let take = (self.data.len() - self.pos).min(buf.len());
++                buf[..take].copy_from_slice(&self.data[self.pos..self.pos + take]);
++                self.pos += take;
++                Ok(take)
++            }
++        }
++        let dir = scratch("atomic-failure");
++        let path = dir.join("report.json");
++        fs::write(&path, "old").unwrap();
++        let mut source = Flaky { data: b"new".to_vec(), pos: 0 };
++        let result = write_atomic_stream(&path, &mut source, 10, 0o644, &mut |_, _| {});
++        assert!(result.is_err());
++        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
++        assert!(!tmp_path(&path).exists());
++    }
++
++    #[test]
++    fn a_backup_copies_the_whole_partition_and_hashes_it() {
++        let dir = scratch("backup");
++        let boot = dir.join("boot");
++        let image = boot_v3(&arm64_kernel(4096));
++        fs::write(&boot, &image).unwrap();
++        let backup = dir.join("root/boot-a.img.bak");
++        fs::create_dir_all(dir.join("root")).unwrap();
++        let sha = backup_boot(&boot, &backup, image.len() as u64, &mut |_| {}).unwrap();
++        assert_eq!(fs::read(&backup).unwrap(), image);
++        assert_eq!(sha, digest_file(&backup).unwrap().1);
++        assert!(!tmp_path(&backup).exists());
++    }
++
++    #[test]
++    fn writing_an_image_to_a_partition_reads_back_the_same() {
++        let dir = scratch("write-image");
++        let image = boot_v3(&arm64_kernel(4096));
++        let source = dir.join("patched.img");
++        let device = dir.join("boot_a");
++        fs::write(&source, &image).unwrap();
++        fs::write(&device, vec![0u8; image.len()]).unwrap();
++        write_image(&source, &device, image.len() as u64, &mut |_| {}).unwrap();
++        assert_eq!(fs::read(&device).unwrap(), image);
++        assert_eq!(
++            hash_region(&device, image.len() as u64).unwrap(),
++            digest_file(&source).unwrap().1
++        );
++    }
++
++    #[test]
++    fn sha256_matches_the_published_vectors() {
++        assert_eq!(
++            hex_lower(&Sha256::digest(b"")),
++            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
++        );
++        assert_eq!(
++            hex_lower(&Sha256::digest(b"abc")),
++            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
++        );
++        assert_eq!(
++            hex_lower(&Sha256::digest(b"The quick brown fox jumps over the lazy dog")),
++            "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592"
++        );
++        let mut hasher = Sha256::new();
++        hasher.update(b"a");
++        hasher.update(b"bc");
++        assert_eq!(hex_lower(&hasher.finish()), hex_lower(&Sha256::digest(b"abc")));
++        let long = vec![b'a'; 1000];
++        assert_eq!(
++            hex_lower(&Sha256::digest(&long)),
++            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
++        );
++    }
++
++    #[test]
++    fn the_slot_suffix_comes_from_bootconfig_then_the_command_line() {
++        let bootconfig = "androidboot.slot_suffix = \"_b\"\nandroidboot.verifiedbootstate = \"orange\"\n";
++        assert_eq!(parse_slot_suffix(bootconfig, ""), Some("_b".to_string()));
++        assert_eq!(
++            parse_slot_suffix("", "console=ttyMSM0 androidboot.slot_suffix=_a androidboot.hardware=qcom"),
++            Some("_a".to_string())
++        );
++        assert_eq!(parse_slot_suffix("", "console=ttyMSM0"), None);
++        assert_eq!(parse_slot_suffix("", "androidboot.slot_suffix=_c"), None);
++    }
++
++    #[test]
++    fn a_removable_mount_table_finds_mount_points() {
++        let mounts = "rootfs / rootfs rw 0 0\n/dev/block/dm-4 /data f2fs rw 0 0\n";
++        assert!(mount_point_in(mounts, Path::new("/data")));
++        assert!(!mount_point_in(mounts, Path::new("/cache")));
++    }
++
++    #[test]
++    fn json_quotes_and_escapes_its_strings() {
++        assert_eq!(json_string("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
++        assert_eq!(json_string("\u{1}"), "\"\\u0001\"");
++    }
++
++    #[test]
++    fn the_packaged_apk_has_the_length_this_module_checks_for() {
++        assert_eq!(MANAGER_APK_LEN, 12_016_450);
++        assert_eq!(MANAGER_APK_SHA256.len(), 64);
++    }
++}
+diff --git a/crates/skyward/tests/root.rs b/crates/skyward/tests/root.rs
+new file mode 100644
+index 0000000..dc3bfc7
+--- /dev/null
++++ b/crates/skyward/tests/root.rs
+@@ -0,0 +1,11 @@
++//! Keeps the one-click Root backend covered by `cargo check`/`cargo test`
++//! targets even though `main.rs` has not declared it yet (the screens own that
++//! wiring): the module is pulled in here by path, so the same file is compiled
++//! twice — here and, once wired, from the binary.
++//!
++//! The module's own unit tests live at the bottom of `src/root.rs`; this
++//! harness only makes them reachable from a test target.
++
++#[path = "../src/root.rs"]
++#[allow(dead_code)]
++mod root;

@@ -6,6 +6,50 @@
 
 ---
 
+## v0.5.1-onyx.1（2026-12-02）
+
+**主题：** 整条线迁到上游 `kirklin/skyward` **0.5.1**（`43ec6da`），补丁系列整套换代；一次带上四件用户能看见的新东西——一键 Root、浏览器、系统更新（含自定义源）和新的安装页，并修掉 onyx「卡 100% 不真正刷入」。
+
+| 项 | 值 |
+| --- | --- |
+| 镜像 | `out/skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节（产物在构建机，未进仓库） |
+| SHA-256 | `78c4436be7d64e8726bb4e241d83e54cca2860c96ac25e024880afe92e69d637` |
+| ramdisk | 62,952,206 字节（上一版 50,848,041） |
+| 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
+| 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 9 个补丁（`0001`–`0010`，无 `0005`） |
+| 真机 | ⏳ 未刷入。`v0.5.1-onyx.1` 只做了编译与镜像结构校验 |
+
+### 新增（用户可见）
+
+1. **一键 Root（SukiSU Nova + KernelPatch）** —— 安装页二级界面「Root」：recovery 内用 `kptools` 给当前槽位的 boot 打 KernelPatch 补丁，先把原 boot 备份到 `/data/skyward/root`（`/data` 未解密时用 `/cache/skyward/root`），生成 16 字节 superkey，再把 SukiSU Nova 管理器装进 `/data/app`。无损、可移除（页面上的「移除 Root」会把原 boot 写回）。用法与风险见 [`08-root.md`](08-root.md)。
+2. **浏览器** —— 主界面「下载」下面新增「浏览器」页：WPE WebKit 运行时**首次使用时才下载**（`runtime.zst` 52,805,378 字节，来自 `Remoparrot/skyward-vermeer` 的 `runtime-v1.5.6` release，源码常量是固定地址），跑在 uid 99090 的沙箱 worker 里，只读 tmpfs。实现说明见 [`browser.md`](browser.md)。
+3. **系统更新** —— 默认按机型读小米官方卡刷包（官方更新接口；失败回退 `mirom.ezbox.idv.tw` 索引），也支持自定义下载源：`/data/skyward/update-source.txt`，`/data` 未解密时读 `/cache/skyward/update-source.txt`。下载完整包后直接进安装。
+4. **安装页** —— 刷入中可以退出页面、后台继续；屏幕顶部常驻进度条，点一下回到对应页面；进度卡下面滚动日志（优先 `update_engine` 日志）；刷入期间禁用关机 / 重启 / 切系统。
+5. **onyx「卡 100% 不真正刷入」修复** —— 改用上游按块去重的计数（`Followed`）；UI 在 Verifying / Finishing 阶段不再显示 100%，100% 只在结束时出现。
+6. **CI** —— `.github/workflows/release.yml`（tag `v<version>` 时从零构建并发布 `recovery.img` + 原厂 recovery + `SHA256SUMS`）与 `sync-upstream.yml` / `scripts/ci-sync-upstream.sh`（跟随上游新 commit，自动重生成补丁并开 PR）。
+
+### 升级 / 破坏性变化
+
+- **补丁系列换代**：旧的 `0001-windows-host-build` … `0004-onyx-v0.3.0-wifi-ui` 全部作废，`patches/` 换成 9 个新补丁（`0001-build-toolchain`、`0002-config`、`0003-net`、`0004-install`、`0006-ui`、`0007-runtime`、`0008-root`、`0009-browser`、`0010-docs`）；`patches/README.md` 重写了每个补丁的作用。
+- **上游锁**：`upstream.lock` 从 `bd34c05`（v0.3.1）改为 `43ec6da`（v0.5.1）。补丁与 lock 必须成对更新——单独改 lock 会让 `bootstrap.sh` 把旧补丁打在新源码上。
+- **ramdisk 变大**：50,848,041 → 62,952,206 字节，主要是 `assets/root/` 三个 root 资产（`kptools` 248,616 B、`kpimg` 294,384 B、`sukisu-nova.apk` 12,016,450 B）、浏览器宿主和新的 UI 代码。
+- 旧版本（0.3.1-onyx.4）仍是**最后一个在真机上验证过的版本**，出了问题可以先刷回去。
+
+### 未验证
+
+- 没有在 onyx 上刷入过本版：`/data` 解密、WLAN、触摸、MTP 都还没复测。
+- 一键 Root 的 boot 路径：`init_boot` 的 Unsolicited 校验返回 `State::Unsupported`（reason `kernel_size=0`），boot 打补丁、备份、`/data/app` 安装都没上机。
+- 浏览器运行时下载与 WPE 渲染、系统更新三条路径、安装页后台刷入与进度条，都没有设备上的证据。
+- 两个工作流从未在 GitHub Actions 上端到端跑通。
+
+### 已知问题
+
+- 仓库里的 `out/` 与 `SHA256SUMS` 仍是 0.3.1 系列产物，0.5.1 的镜像只在构建机 `tmp/synctest/out/`。
+- ramdisk 的 cpio 条目数未重新统计；内含 `skyward` / `system-init` 的大小与哈希在 onyx 上未单独记录（与 vermeer 同源）。
+- 浏览器运行时的 release 挂在 `Remoparrot/skyward-vermeer`（不是 onyx 仓库），onyx 也从那里下载——改地址要同时改两个仓库的源码常量。
+
+---
+
 ## v0.3.1-onyx.4 · 2026-11-19
 
 **主题：分区工具、Root 模块管理、文件管理入口；密钥程序库顺序**

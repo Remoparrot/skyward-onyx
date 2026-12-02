@@ -56,8 +56,10 @@ scripts/bootstrap.sh
 它做三件事：
 
 1. `git clone https://github.com/kirklin/skyward.git vendor/skyward`；
-2. 检出固定 commit `bd34c05`（v0.3.1）；
-3. 按顺序应用 `patches/0001`–`0007`，并写 `vendor/skyward/.onyx-patched` 标记。
+2. 检出 `upstream.lock` 的 `commit=`（当前 `43ec6da`，v0.5.1）；
+3. 按顺序应用 `patches/0001`–`0010`（9 个，`0005` 为空号），并写 `vendor/skyward/.onyx-patched` 标记（内容是 commit）。
+
+> 换上游 pin 只改 `upstream.lock` 的 `commit=` / `version=`，不要硬编码在脚本里。lock 与补丁必须成对更新：换 lock 时先 `rm -rf vendor/skyward`，否则旧工作树会把新补丁打歪。
 
 重来一遍：
 

@@ -13,7 +13,7 @@ Skyward 的构建分两半：**宿主侧**把上游 Rust 源码编成打包器 `
 ```mermaid
 flowchart LR
   OTA["官方全量包<br/>onyx-ota_full-OS4.0.2.0.XOLCNXM"] -->|"skyward-pack stock"| STOCK["stock/recovery.img<br/>104857600 B"]
-  UP["kirklin/skyward @ bd34c05 (v0.3.1)<br/>+ patches/*.patch"] -->|"build-phone"| BIN["skyward<br/>aarch64-linux-android"]
+  UP["kirklin/skyward @ 43ec6da (v0.5.1)<br/>+ patches/*.patch（9 个）"] -->|"build-phone"| BIN["skyward<br/>aarch64-linux-android"]
   UP -->|"build-system-init"| SYSINIT["system-init<br/>static aarch64"]
   STOCK --> PACK["skyward-pack recovery"]
   BIN --> PACK
@@ -241,17 +241,19 @@ AW8697（`awinic_haptic`）在 i2c `5-005a`，input `event5` 有 FF，但它的�
 
 ## 7. 补丁文件级说明
 
-| 补丁 | 文件 | 改了什么 | 为什么 |
-| --- | --- | --- | --- |
-| `0001-windows-host-build.patch` | `skyward-bootimg/src/ramdisk.rs`、`skyward-pack/{Cargo.toml,src/main.rs}` | 给 Unix-only 函数加 `#[cfg(unix)]`；把 `described` 子命令做成 feature 门控 | 宿主打包器只走内存 cpio；`described` 依赖的 `skyward-programs` 在 Windows 上编不过 |
-| `0002-onyx-ce-fallback.patch` | `skyward-crypto/src/data.rs` | 拆 `protector_ids` / `protector_named`；`open_user_files` 在 `WeaverUnusable` 时回退；抽出 `open_with_protector` | onyx user 0 有第二份 gatekeeper 绑定的 protector，不需要 weaver 就能拿 SP |
-| `0003-onyx-config-wlan-haptics.patch` | `skyward-config/src/lib.rs`、`skyward-programs/src/secure.rs`、`skyward/src/{haptics,main,settings,wlan}.rs` | 配置新增 `[wlan] preload` / `[update] skyward` / 振动四路径；`/vendor` 程序的库目录补上安装系统的 `/system/lib64` 与 bootstrap；WLAN 5 GHz 与自动连接；AW8697 振动；设置持久化；首屏解密页 | onyx 的设备差异 + 0.3.1 自动发现密钥服务的库路径修复 |
-| `0004-onyx-updates-downloads.patch` | `skyward-net/src/{download,github,http,supplicant}.rs`、`skyward/src/updates.rs` | 512 连接并行下载、DNS 缓存、自更新仓库可配、优先裸 `recovery.img`、本地 `recovery.img` 刷入 | GitHub 直连单连接约 40 KB/s，45.85 MB 要 17 分钟 |
-| `0005-onyx-ui.patch` | `skyward-ui/**`、`skyward-preview/src/main.rs`、`skyward/src/ui.rs` | 锁屏（模糊快照、强度滑杆、滑块重画）、首页读数、解密页倒计时 / 记住密码、下载页 / 二维码 / 纯文本网页、更新页、双击亮屏、AVB 页、面板不 rest | onyx.1–onyx.5 的 UI 全部移植到 0.3.1 的 `app/*` 状态机 |
-| `0006-onyx-version.patch` | `Cargo.toml`、`Cargo.lock` | 版本 `0.3.1-onyx.2` 与依赖锁 | 发布与自更新版本比较 |
-| `0007-install-payload-progress-and-recovery-write.patch` | `skyward-install/src/{fuse,run,image}.rs`、`skyward-install/src/image/protection.rs`（新增） | FUSE 只累计 payload 区间的读字节（`Mount::watch_payload` / `payload_read`），`Stage::Writing` 按它走；`image::flash` 写前对选中设备 `BLKROGET`/`BLKROSET 0`，写完读回后恢复只读标志（`ReadOnly` 守卫，`Drop` 兜底） | 前者修「进度一上来就 100% 卡住」；后者修 update_engine 校验后把目标块设备置只读、收尾写 recovery 报 `EPERM` 导致不回刷 |
+| 补丁 | 内容 |
+| --- | --- |
+| `0001-build-toolchain.patch` | 构建链：Windows 宿主构建、产物解包工作流 |
+| `0002-config.patch` | 设备配置：机型表拆分、`device.toml` 字段 |
+| `0003-net.patch` | 网络与更新源：官方卡刷包接口、自定义下载源 |
+| `0004-install.patch` | 安装流程：后台刷入、顶部进度条、滚动日志 |
+| `0006-ui.patch` | UI 打磨（页面与交互） |
+| `0007-runtime.patch` | 运行时安装器（浏览器运行时的下载与解包） |
+| `0008-root.patch` | 一键 Root（KernelPatch + SukiSU Nova） |
+| `0009-browser.patch` | 浏览器（WPE 宿主与沙箱 worker） |
+| `0010-docs.patch` | 文档与版本号 |
 
-补丁顺序固定，`scripts/bootstrap.sh` 按 `0001 → 0007` 应用。上游 commit 与每个补丁的说明见 [`patches/README.md`](../patches/README.md)。
+补丁顺序固定，`scripts/bootstrap.sh` 按文件名序号应用，共 9 个（编号 `0001`–`0010`，`0005` 为空号）。文件级说明与每个补丁的改动清单见 [`patches/README.md`](../patches/README.md)。
 
 ---
 

@@ -1,0 +1,79 @@
+# 一键 Root（SukiSU Nova + KernelPatch）
+
+> 状态：**现行**（实现已随镜像构建，**未在真机验证**）
+> 对应版本：`v0.5.1-onyx.1`
+> 相关：补丁 `0008-root`（后端 `crates/skyward/src/root.rs`）、补丁 `0006-ui`（页面）
+
+---
+
+## 1. 它做什么
+
+从安装页进入「Root」后，recovery 会在本机完成四件事：
+
+1. 用镜像里的 `kptools` 给**当前槽位的 boot 分区**打 KernelPatch（`kpimg` 提供内核补丁体），并把原 boot 备份下来；
+2. 生成一个 16 字节的 **superkey**（32 个十六进制字符），KernelPatch 用它做管理态提权；
+3. 把 **SukiSU Nova** 管理器（`assets/root/sukisu-nova.apk`，`com.sukisu.nova`）装进 `/data/app`，让系统里能打开管理器；
+4. 写一份结果报告 `report.json`（阶段、结果、superkey 的 SHA-256、管理器状态），供页面显示。
+
+它**无损**：只改 boot 分区里 KernelPatch 需要的那一段，原 boot 有备份；管理器装在 `/data/app`，可卸载；不动 system / vendor / userdata。页面上的「移除 Root（恢复原 boot）」会把备份写回去。
+
+## 2. 怎么用
+
+前提：`/data` 已经解密（管理器要装到 `/data/app`，工作区默认也在 `/data` 下），并且已经有一份原厂 boot 可以回滚。
+
+1. 主界面 →「安装」→ 进到安装二级界面 →「Root」；
+2. 页面顶部显示当前状态，分三档：
+   - **未打补丁**：可以打开开关「同时安装 SukiSU Nova 管理器」，点「刷入一键 Root」；
+   - **已打补丁**：显示「移除 Root（恢复原 boot）」与「安装 SukiSU Nova 管理器」两个按钮；
+   - **不支持**：本机的 boot 布局/内核让 KernelPatch 走不下去时显示（原因会写在下面）；
+3. 刷入过程中页面显示阶段与进度，提示「请勿断电或重启，完成后按提示重启。」；
+4. 完成后页面显示 superkey 的**前 8 位**与它的保存路径，按提示重启进系统，打开 SukiSU Nova 管理器确认授权。
+
+> superkey 只显示前 8 位是故意的：完整值要你到文件里取（见第 4 节）。
+
+## 3. 文件落在哪
+
+| 位置 | 内容 |
+| --- | --- |
+| `/skyward/kptools`、`/skyward/kpimg`、`/skyward/sukisu-nova.apk` | 镜像内资产（ramdisk，只读；由 `scripts/build-image.sh` 从 `assets/root/` 打进） |
+| `/data/skyward/root/` | 工作区：原 boot 备份、`superkey`、`report.json`（`/data` 已解密时的默认位置） |
+| `/cache/skyward/root/` | 同上，`/data` 未解密时的回退位置；`/cache` 可能被系统清掉，别把它当长期备份 |
+| `/data/app/com.sukisu.nova-…/base.apk` | SukiSU Nova 管理器（`u:object_r:apk_data_file:s0`，`/data/app` 下） |
+| 当前槽位的 boot 分区 | 打过 KernelPatch 的 boot；原 boot 在 `/data/skyward/root`（或 `/cache/skyward/root`）的备份里 |
+
+`report.json` 里只存 superkey 的 SHA-256（`superkey_sha256`），不存 key 本身。
+
+## 4. superkey
+
+- **是什么**：16 字节随机数，以 32 个小写十六进制字符表示；KernelPatch 用它进入管理态（`kpatch` / 管理器里的超级用户操作）；
+- **存在哪**：工作区的 `superkey` 文件里，**明文**，权限 `0644`；下次再刷 Root 时会复用同一个 key，不会每次重新生成；
+- **页面为什么只显示 8 位**：避免截图/录屏把完整 key 带出去；
+- **丢了会怎样**：页面不再显示完整值，但文件还在就能取出来（`cat /data/skyward/root/superkey`）；文件也没了，可以用「安装 SukiSU Nova 管理器」与管理器自己的流程重新建一个，或移除 Root 后重来；
+- **不要外传**：拿到 superkey 等于拿到 KernelPatch 的管理入口。
+
+## 5. 风险
+
+| 风险 | 说明 |
+| --- | --- |
+| 改 boot 分区 | 打补丁会重写当前槽位 boot 的 KernelPatch 段；备份在 `/data`（或 `/cache`）里，**`/data` 清空后备份就没了**。刷之前先用 fastboot 把原厂 boot 另存一份 |
+| AVB / verified boot | 打了补丁的 boot 与原厂 AVB 哈希不再匹配。本项目的镜像靠解锁 bootloader + 自带无签名 AVB footer 启动；如果设备上完整 AVB 校验还开着，打补丁后的 boot 可能起不来（**本机未验证**） |
+| 与 ROM 升级的关系 | 系统 OTA 会整体覆盖 boot（A/B 换槽），Root 随之消失，并且可能因 boot 校验失败而装不上；升级后要重新刷 Root，必要时先移除 Root 再升级 |
+| 内核版本 | KernelPatch 的 `kpimg` 要与目标内核匹配；换底包（`OS4.0.2.0.XOLCNXM` 以外的版本）后不要直接沿用本镜像的 `kpimg` |
+| 断电 | 刷 boot 过程中断电会让当前槽位 boot 不完整；A/B 机型可以切到另一个槽位进系统，再用 fastboot 修 |
+| 管理器 | SukiSU Nova 装进 `/data/app` 后是普通的可卸载应用；但 Root 授权本身来自 boot，卸载管理器不等于移除 Root |
+
+## 6. 回滚
+
+1. 页面：「Root」→「移除 Root（恢复原 boot）」，会从备份把原 boot 写回当前槽位，然后重启；
+2. fastboot：`fastboot flash boot <原厂 boot.img>`——原厂 boot 在官方全量包里，先解包拿到当前槽位对应的 `boot.img`，别用别的机型 / 别的底包的；
+3. 不想动 boot：至少去 `/data/app` 卸载管理器、在管理器里取消授权，但 KernelPatch 段仍在 boot 里。
+
+## 7. 未验证 / 已知限制
+
+- **没有在 onyx 上真正打过 boot 补丁**：页面三档状态、进度阶段、完成文案都只在代码里，没上机点过；K70 上对 `init_boot` 做的 Unsolicited 校验返回 `State::Unsupported`（`reason` 里 `kernel_size=0`），那只说明「不支持」分支能报出来，**不能**套到 onyx 的 boot 布局上；
+- `/cache/skyward/root` 这条回退路径没在「`/data` 未解密」的真实场景里跑过；
+- SukiSU Nova 管理器装上后能否正常打开、能否拿到 root 授权，未验证；
+- 「移除 Root（恢复原 boot）」未验证（没有打过补丁，也就没有备份可恢复）；
+- 本版镜像本身**还没在 onyx 上刷过**（见 [`00-status.md`](00-status.md)），Root 自然更没机会验证。
+
+真机验证顺序建议：先备好原厂 boot（fastboot 能刷回） → 只在 recovery 里跑「打补丁前」的校验与 superkey 生成 → 再真正打补丁 → 重启看系统能否起来 → 打开管理器确认授权 → 最后试一次「移除 Root」。

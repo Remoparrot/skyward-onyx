@@ -1,0 +1,1614 @@
+diff --git a/crates/skyward-net/src/download.rs b/crates/skyward-net/src/download.rs
+index 379991f..37a38b9 100644
+--- a/crates/skyward-net/src/download.rs
++++ b/crates/skyward-net/src/download.rs
+@@ -6,13 +6,28 @@ use anyhow::{bail, Context, Result};
+ use md5::{Digest, Md5};
+ use sha2::Sha256;
+ use std::fs::{self, File, OpenOptions};
+-use std::io::{Read, Write};
++use std::io::{Read, Seek, SeekFrom, Write};
+ use std::path::{Path, PathBuf};
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
++use std::sync::{Arc, Mutex};
+ 
+ /// How much is read and written at a time.
+ const CHUNK: usize = 1 << 20;
+ 
++/// The most connections a package is fetched over at once. GitHub sends a
++/// release asset slowly to one connection; asking for its bytes side by
++/// side is what turns a package that takes half an hour into one that
++/// takes a minute.
++const MAX_CONNECTIONS: usize = 512;
++
++/// The bytes one connection is asked for. A package is divided into runs
++/// of these, and never into more than [`MAX_CONNECTIONS`] runs, so a small
++/// one does not open more connections than it has room for.
++const SEGMENT: u64 = 64 << 10;
++
++/// How many times a run is asked for again before the download fails.
++const RETRIES: u32 = 4;
++
+ /// The digest a package's server gives of it, in hex.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum Sum {
+@@ -132,59 +147,334 @@ fn fetch_as<D: Digest>(agent: &ureq::Agent, url: &str, path: &Path, sum: &str, s
+         status => bail!(Refused(status)),
+     }
+     let total = content_length(head.headers()).context("the server does not say how long the package is")?;
+-    let mut file = OpenOptions::new().create(true).read(true).append(true).open(&part).with_context(|| format!("open {}", part.display()))?;
+-    let mut have = file.metadata().with_context(|| format!("read {}", part.display()))?.len();
+-    if have > total {
++    // The file is written by offset, so a part left by an earlier download
++    // cannot be told apart from one a run cut off mid-way: it starts again
++    // from the first byte.
++    let mut file = OpenOptions::new().create(true).read(true).write(true).truncate(true).open(&part).with_context(|| format!("open {}", part.display()))?;
++    let room = skyward_block::mount::space(dir).with_context(|| format!("read the free space of {}", dir.display()))?.available;
++    if total > room {
++        bail!(NoRoom { needed: total, free: room });
++    }
++    let ranges = match fetch_ranges(agent, url, &part, total, stop, progress) {
++        Ok(ranges) => ranges,
++        Err(e) => {
++            let _ = fs::remove_file(&part);
++            return Err(e);
++        }
++    };
++    if !ranges {
++        // The server would not send a range: one connection takes it all.
+         file.set_len(0).with_context(|| format!("empty {}", part.display()))?;
+-        have = 0;
++        file.seek(SeekFrom::Start(0)).with_context(|| format!("seek {}", part.display()))?;
++        if let Err(e) = stream(agent, url, &mut file, total, stop, progress) {
++            let _ = fs::remove_file(&part);
++            return Err(e);
++        }
+     }
+-    let room = skyward_block::mount::space(dir).with_context(|| format!("read the free space of {}", dir.display()))?.available;
+-    if total - have > room {
+-        bail!(NoRoom { needed: total - have, free: room });
+-    }
+-    let mut hash = hash_of::<D>(&mut file, have, stop, progress)?;
+-    if have < total {
+-        let mut asked = agent.get(url);
+-        if have > 0 {
+-            asked = asked.header("Range", format!("bytes={have}-"));
+-        }
+-        let mut response = asked.call().context("start the download")?;
+-        match response.status().as_u16() {
+-            206 if have > 0 => {}
+-            200 => {
+-                if have > 0 {
+-                    file.set_len(0).with_context(|| format!("empty {}", part.display()))?;
+-                    have = 0;
+-                    hash = D::new();
++    file.seek(SeekFrom::Start(0)).with_context(|| format!("seek {}", part.display()))?;
++    let hash = hash_of::<D>(&mut file, total, stop, progress)?;
++    if hex::encode(hash.finalize()) != sum.to_lowercase() {
++        drop(file);
++        fs::remove_file(&part).with_context(|| format!("delete {}", part.display()))?;
++        bail!(Damaged);
++    }
++    file.sync_all().with_context(|| format!("write {} through", part.display()))?;
++    drop(file);
++    fs::rename(&part, path).with_context(|| format!("name {} {}", part.display(), path.display()))
++}
++
++/// The whole package over one connection, from its start.
++fn stream(agent: &ureq::Agent, url: &str, file: &mut File, total: u64, stop: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<()> {
++    let mut response = agent.get(url).call().context("start the download")?;
++    match response.status().as_u16() {
++        200 => {}
++        status => bail!(Refused(status)),
++    }
++    let mut body = response.body_mut().with_config().limit(u64::MAX).reader();
++    let mut buf = vec![0u8; CHUNK];
++    let mut done = 0u64;
++    progress(Progress::Downloading { done, total });
++    while done < total {
++        if stop.load(Ordering::Relaxed) {
++            bail!(crate::Stopped);
++        }
++        let n = body.read(&mut buf).context("download the package")?;
++        if n == 0 {
++            bail!("the server stopped sending at {done} of {total} bytes");
++        }
++        let n = n.min((total - done) as usize);
++        file.write_all(&buf[..n]).context("write the package")?;
++        done += n as u64;
++        progress(Progress::Downloading { done, total });
++    }
++    Ok(())
++}
++
++/// The runs a package `total` bytes long is fetched in, from its start.
++fn runs(total: u64) -> Vec<(u64, u64)> {
++    let count = ((total + SEGMENT - 1) / SEGMENT).clamp(1, MAX_CONNECTIONS as u64) as usize;
++    (0..count)
++        .map(|i| {
++            let start = total * i as u64 / count as u64;
++            let end = total * (i as u64 + 1) / count as u64 - 1;
++            (start, end)
++        })
++        .collect()
++}
++
++/// Fetch the package into `part` over [`MAX_CONNECTIONS`] connections at
++/// most, each writing its run where it is told; true when the runs came,
++/// false when the server answered with the whole package instead and one
++/// connection must take it.
++fn fetch_ranges(agent: &ureq::Agent, url: &str, part: &Path, total: u64, stop: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<bool> {
++    let spans = Arc::new(runs(total));
++    // The file is written by offset, so every connection shares one handle:
++    // a write at an offset does not move the offset the others share.
++    let writer = Arc::new(OpenOptions::new().write(true).open(part).with_context(|| format!("open {}", part.display()))?);
++    let next = Arc::new(AtomicUsize::new(0));
++    let done = Arc::new(AtomicU64::new(0));
++    let abort = Arc::new(AtomicBool::new(false));
++    let whole = Arc::new(AtomicBool::new(false));
++    let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
++    let mut workers = Vec::with_capacity(spans.len());
++    for _ in 0..spans.len() {
++        let agent = agent.clone();
++        let spans = Arc::clone(&spans);
++        let writer = Arc::clone(&writer);
++        let next = Arc::clone(&next);
++        let done = Arc::clone(&done);
++        let abort = Arc::clone(&abort);
++        let whole = Arc::clone(&whole);
++        let fatal = Arc::clone(&fatal);
++        let url = url.to_string();
++        workers.push(std::thread::spawn(move || loop {
++            let i = next.fetch_add(1, Ordering::Relaxed);
++            if i >= spans.len() || abort.load(Ordering::Relaxed) {
++                return;
++            }
++            let (start, end) = spans[i];
++            if let Err(e) = run(&agent, &url, &writer, start, end, &abort, &done, &whole) {
++                if !e.is::<crate::Stopped>() && !whole.load(Ordering::Relaxed) {
++                    let mut why = fatal.lock().unwrap_or_else(|poison| poison.into_inner());
++                    if why.is_none() {
++                        *why = Some(format!("{e:#}"));
++                    }
+                 }
++                abort.store(true, Ordering::Relaxed);
++                return;
+             }
+-            status => bail!(Refused(status)),
++        }));
++    }
++    progress(Progress::Downloading { done: 0, total });
++    loop {
++        let running = workers.iter().any(|worker| !worker.is_finished());
++        if !running || abort.load(Ordering::Relaxed) {
++            break;
++        }
++        if stop.load(Ordering::Relaxed) {
++            abort.store(true, Ordering::Relaxed);
++            break;
+         }
+-        let mut body = response.body_mut().with_config().limit(u64::MAX).reader();
+-        let mut buf = vec![0u8; CHUNK];
+-        let mut done = have;
++        let done = done.load(Ordering::Relaxed).min(total);
+         progress(Progress::Downloading { done, total });
+-        while done < total {
+-            if stop.load(Ordering::Relaxed) {
+-                bail!(crate::Stopped);
++        std::thread::sleep(std::time::Duration::from_millis(80));
++    }
++    for worker in workers {
++        let _ = worker.join();
++    }
++    if stop.load(Ordering::Relaxed) {
++        bail!(crate::Stopped);
++    }
++    if whole.load(Ordering::Relaxed) {
++        return Ok(false);
++    }
++    if let Some(why) = fatal.lock().unwrap_or_else(|poison| poison.into_inner()).take() {
++        bail!("{why}");
++    }
++    let done = done.load(Ordering::Relaxed);
++    if done < total {
++        bail!("the server stopped sending at {done} of {total} bytes");
++    }
++    progress(Progress::Downloading { done: total, total });
++    Ok(true)
++}
++
++/// One run of the package, asked for again when the server is busy, the
++/// connection drops or the run comes short, and written where it belongs.
++#[allow(clippy::too_many_arguments)]
++fn run(agent: &ureq::Agent, url: &str, writer: &File, start: u64, end: u64, abort: &AtomicBool, done: &AtomicU64, whole: &AtomicBool) -> Result<()> {
++    let mut attempt = 0u32;
++    loop {
++        if abort.load(Ordering::Relaxed) {
++            bail!(crate::Stopped);
++        }
++        attempt += 1;
++        match one_run(agent, url, writer, start, end, abort, done, whole) {
++            Ok(()) => return Ok(()),
++            Err(e) if e.is::<crate::Stopped>() || whole.load(Ordering::Relaxed) => return Err(e),
++            Err(e) => {
++                if attempt >= RETRIES {
++                    return Err(anyhow::anyhow!("bytes {start}-{end}: {e:#}"));
++                }
++                // The server is busy or the connection is young; asking
++                // again a little later is what a slow link needs.
++                std::thread::sleep(std::time::Duration::from_millis(200 * u64::from(attempt) + u64::from(start % 100)));
+             }
+-            let n = body.read(&mut buf).context("download the package")?;
+-            if n == 0 {
+-                bail!("the server stopped sending at {done} of {total} bytes");
++        }
++    }
++}
++
++/// One asking for a run: its bytes read and written as they come, and the
++/// count of what was written taken back if the run does not finish.
++fn one_run(agent: &ureq::Agent, url: &str, writer: &File, start: u64, end: u64, abort: &AtomicBool, done: &AtomicU64, whole: &AtomicBool) -> Result<()> {
++    let mut response = agent.get(url).header("Range", format!("bytes={start}-{end}")).call().with_context(|| format!("ask for bytes {start}-{end}"))?;
++    match response.status().as_u16() {
++        206 => {}
++        200 => {
++            // The whole package came for one run: the server keeps no
++            // ranges, so one connection takes the lot.
++            whole.store(true, Ordering::Relaxed);
++            abort.store(true, Ordering::Relaxed);
++            bail!("the server answered with the whole package");
++        }
++        status => bail!(Refused(status)),
++    }
++    let mut body = response.body_mut().with_config().limit(u64::MAX).reader();
++    let mut buf = vec![0u8; SEGMENT as usize];
++    let mut pos = start;
++    let mut written = 0u64;
++    while pos <= end {
++        if abort.load(Ordering::Relaxed) {
++            done.fetch_sub(written, Ordering::Relaxed);
++            bail!(crate::Stopped);
++        }
++        let n = match body.read(&mut buf) {
++            Ok(n) => n,
++            Err(e) => {
++                done.fetch_sub(written, Ordering::Relaxed);
++                return Err(e).context("download a run of the package");
+             }
+-            let n = n.min((total - done) as usize);
+-            file.write_all(&buf[..n]).with_context(|| format!("write {}", part.display()))?;
+-            hash.update(&buf[..n]);
+-            done += n as u64;
+-            progress(Progress::Downloading { done, total });
++        };
++        if n == 0 {
++            break;
+         }
+-        file.sync_all().with_context(|| format!("write {} through", part.display()))?;
++        let n = n.min((end + 1 - pos) as usize);
++        if let Err(e) = write_at(writer, &buf[..n], pos) {
++            done.fetch_sub(written, Ordering::Relaxed);
++            return Err(e).with_context(|| format!("write bytes {pos} of the package"));
++        }
++        pos += n as u64;
++        written += n as u64;
++        done.fetch_add(n as u64, Ordering::Relaxed);
+     }
+-    if hex::encode(hash.finalize()) != sum.to_lowercase() {
+-        drop(file);
+-        fs::remove_file(&part).with_context(|| format!("delete {}", part.display()))?;
+-        bail!(Damaged);
++    if pos != end + 1 {
++        done.fetch_sub(written, Ordering::Relaxed);
++        bail!("the server stopped sending at {pos} of {}", end + 1);
++    }
++    Ok(())
++}
++
++/// Write `buf` at `offset`, leaving the handle's own offset alone so the
++/// connections sharing it do not write over each other.
++#[cfg(unix)]
++fn write_at(file: &File, buf: &[u8], offset: u64) -> std::io::Result<()> {
++    use std::os::unix::fs::FileExt;
++    file.write_all_at(buf, offset)
++}
++
++#[cfg(windows)]
++fn write_at(file: &File, buf: &[u8], offset: u64) -> std::io::Result<()> {
++    use std::os::windows::fs::FileExt;
++    let mut at = offset;
++    let mut rest = buf;
++    while !rest.is_empty() {
++        let n = file.seek_write(rest, at)?;
++        if n == 0 {
++            return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "the package's file took nothing"));
++        }
++        at += n as u64;
++        rest = &rest[n..];
++    }
++    Ok(())
++}
++
++
++/// The name a URL's last path segment gives a file, made safe for a
++/// filesystem; `download.bin` where it names none.
++pub fn name_of(url: &str) -> String {
++    let path = url.split(['?', '#']).next().unwrap_or(url);
++    let path = path.split_once("://").map_or(path, |(_, rest)| rest);
++    let last = path.rsplit('/').next().unwrap_or("");
++    let mut name = String::new();
++    let bytes = last.as_bytes();
++    let mut i = 0;
++    while i < bytes.len() {
++        let c = bytes[i];
++        if c == b'%' && i + 2 < bytes.len() {
++            if let Ok(v) = u8::from_str_radix(&last[i + 1..i + 3], 16) {
++                if v.is_ascii_alphanumeric() || matches!(v, b'.' | b'-' | b'_' | b'(' | b')' | b' ') {
++                    name.push(v as char);
++                } else {
++                    name.push('_');
++                }
++                i += 3;
++                continue;
++            }
++        }
++        let ch = last[i..].chars().next().unwrap_or('_');
++        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | '(' | ')' | ' ') {
++            name.push(ch);
++        } else {
++            name.push('_');
++        }
++        i += ch.len_utf8();
+     }
++    let name = name.trim().trim_end_matches('.').trim_start_matches('.');
++    if name.is_empty() || name == ".." {
++        "download.bin".into()
++    } else {
++        name.chars().take(120).collect()
++    }
++}
++
++/// Save whatever `url` answers into `path`, with no digest to check it
++/// against, telling how far it has come. The part is named once the whole
++/// answer is there.
++pub fn save(agent: &ureq::Agent, url: &str, path: &Path, stop: &AtomicBool, paused: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<()> {
++    let mut response = agent.get(url).call().context("start the download")?;
++    let status = response.status().as_u16();
++    if !(200..300).contains(&status) {
++        bail!(Refused(status));
++    }
++    let total = content_length(response.headers()).unwrap_or(0);
++    let part = partial(path);
++    let dir = path.parent().context("a download's path is in a folder")?;
++    fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
++    let mut file = File::create(&part).with_context(|| format!("open {}", part.display()))?;
++    let mut body = response.body_mut().with_config().limit(u64::MAX).reader();
++    let mut buf = vec![0u8; CHUNK];
++    let mut done = 0u64;
++    progress(Progress::Downloading { done, total });
++    loop {
++        while paused.load(Ordering::Relaxed) {
++            if stop.load(Ordering::Relaxed) {
++                bail!(crate::Stopped);
++            }
++            std::thread::sleep(std::time::Duration::from_millis(100));
++        }
++        if stop.load(Ordering::Relaxed) {
++            bail!(crate::Stopped);
++        }
++        let n = body.read(&mut buf).context("download the file")?;
++        if n == 0 {
++            break;
++        }
++        file.write_all(&buf[..n]).with_context(|| format!("write {}", part.display()))?;
++        done += n as u64;
++        progress(Progress::Downloading { done, total });
++    }
++    file.sync_all().with_context(|| format!("write {} through", part.display()))?;
++    drop(file);
+     fs::rename(&part, path).with_context(|| format!("name {} {}", part.display(), path.display()))
+ }
+ 
+@@ -202,6 +492,20 @@ mod tests {
+         assert_eq!(partial(Path::new("/sdcard/downloaded_rom/a.zip")), Path::new("/sdcard/downloaded_rom/a.zip.part"));
+     }
+ 
++    #[test]
++    fn the_runs_cover_the_package_once() {
++        for total in [1u64, SEGMENT, SEGMENT + 1, 3 * SEGMENT + 7, 45_845_825, 3_800_000_000] {
++            let runs = runs(total);
++            assert_eq!(runs[0].0, 0);
++            assert_eq!(runs.last().unwrap().1, total - 1);
++            for pair in runs.windows(2) {
++                assert_eq!(pair[0].1 + 1, pair[1].0);
++            }
++            assert!(runs.len() <= MAX_CONNECTIONS, "{total} bytes over {} runs", runs.len());
++            assert!(runs.iter().all(|(start, end)| end >= start));
++        }
++    }
++
+     #[test]
+     fn what_is_there_is_read_for_its_digest() {
+         let dir = std::env::temp_dir().join(format!("skyward-net-hash-{}", std::process::id()));
+@@ -218,4 +522,5 @@ mod tests {
+         assert!(stopped.unwrap_err().is::<crate::Stopped>());
+         fs::remove_dir_all(&dir).unwrap();
+     }
++
+ }
+diff --git a/crates/skyward-net/src/github.rs b/crates/skyward-net/src/github.rs
+index ff45a89..c5ad11c 100644
+--- a/crates/skyward-net/src/github.rs
++++ b/crates/skyward-net/src/github.rs
+@@ -4,8 +4,11 @@
+ use anyhow::{bail, ensure, Context, Result};
+ use serde::Deserialize;
+ 
+-/// Where GitHub answers which release of Skyward is the newest.
+-pub const LATEST: &str = "https://api.github.com/repos/kirklin/skyward/releases/latest";
++/// Where GitHub answers which release of Skyward is the newest, for the
++/// repository `repo` names as `owner/name`.
++pub fn latest(repo: &str) -> String {
++    format!("https://api.github.com/repos/{repo}/releases/latest")
++}
+ 
+ /// The version of GitHub's API the answer is read as.
+ const API_VERSION: &str = "2022-11-28";
+@@ -35,6 +38,8 @@ pub struct Build {
+     pub size: u64,
+     /// Its SHA-256 as GitHub gives it, in hex.
+     pub sha256: String,
++    /// The file is the recovery image itself, not a zip holding it.
++    pub raw: bool,
+ }
+ 
+ impl Build {
+@@ -69,7 +74,7 @@ struct Message {
+     message: String,
+ }
+ 
+-/// The newest release that `answer`, GitHub's answer at [`LATEST`], tells
++/// The newest release that `answer`, GitHub's answer at [`latest`], tells
+ /// of, and its zip for the phone `codename` names, as the build of version
+ /// `running` sees it.
+ pub fn newest(answer: &str, codename: &str, running: &str) -> Result<Newest> {
+@@ -79,14 +84,16 @@ pub fn newest(answer: &str, codename: &str, running: &str) -> Result<Newest> {
+     let newest = semver::Version::parse(version).with_context(|| format!("the newest release is tagged {tag}"))?;
+     let this = semver::Version::parse(running).with_context(|| format!("this build's version is {running}"))?;
+     // Each zip is named skyward-, the tag, the phone's codename, and the
+-    // stock build the image is made on.
++    // stock build the image is made on. The release also carries the raw
++    // recovery image, which is preferred: it is what the updater writes.
+     let start = format!("skyward-{tag}-{codename}-");
+-    let build = match release.assets.into_iter().find(|a| a.name.starts_with(&start) && a.name.ends_with(".zip")) {
++    let raw = release.assets.iter().find(|a| a.name == "recovery.img");
++    let build = match raw.or_else(|| release.assets.iter().find(|a| a.name.starts_with(&start) && a.name.ends_with(".zip"))) {
+         None => None,
+         Some(a) => {
+             let sha256 = a.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).with_context(|| format!("GitHub gives no SHA-256 of {}", a.name))?;
+             ensure!(sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()), "GitHub gives {} the SHA-256 {sha256}", a.name);
+-            Some(Build { sha256: sha256.to_lowercase(), name: a.name, url: a.url, link: a.browser_download_url, size: a.size })
++            Some(Build { sha256: sha256.to_lowercase(), name: a.name.clone(), url: a.url.clone(), link: a.browser_download_url.clone(), size: a.size, raw: a.name == "recovery.img" })
+         }
+     };
+     Ok(Newest { version: version.to_string(), newer: newest > this, build })
+@@ -94,16 +101,17 @@ pub fn newest(answer: &str, codename: &str, running: &str) -> Result<Newest> {
+ 
+ /// Ask GitHub for Skyward's newest release, and its zip for the phone
+ /// `codename` names, as the build of version `running`.
+-pub fn ask(agent: &ureq::Agent, codename: &str, running: &str) -> Result<Newest> {
++pub fn ask(agent: &ureq::Agent, repo: &str, codename: &str, running: &str) -> Result<Newest> {
++    let latest = latest(repo);
+     let mut response = agent
+-        .get(LATEST)
++        .get(&latest)
+         .header("Accept", "application/vnd.github+json")
+         .header("X-GitHub-Api-Version", API_VERSION)
+         .header("User-Agent", format!("Skyward/{running}"))
+         .call()
+-        .with_context(|| format!("ask {LATEST}"))?;
++        .with_context(|| format!("ask {latest}"))?;
+     let status = response.status();
+-    let body = response.body_mut().read_to_string().with_context(|| format!("read the answer of {LATEST}"))?;
++    let body = response.body_mut().read_to_string().with_context(|| format!("read the answer of {latest}"))?;
+     if !status.is_success() {
+         bail!(refusal(status, &body));
+     }
+diff --git a/crates/skyward-net/src/http.rs b/crates/skyward-net/src/http.rs
+index a5b8d6b..a22977e 100644
+--- a/crates/skyward-net/src/http.rs
++++ b/crates/skyward-net/src/http.rs
+@@ -2,9 +2,10 @@
+ //! gave.
+ 
+ use crate::dns;
++use std::collections::HashMap;
+ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+ use std::sync::{Arc, Mutex};
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ use ureq::config::Config;
+ use ureq::http::Uri;
+ use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
+@@ -20,19 +21,40 @@ const CONNECT: Duration = Duration::from_secs(15);
+ /// taken as lost: a download read as it comes has no end to wait for.
+ const STALL: Duration = Duration::from_secs(30);
+ 
++/// How long a name's addresses are kept. A package fetched over hundreds
++/// of connections would ask the phone's DNS server once for each without
++/// this, and it starts refusing the answers.
++const KEEP: Duration = Duration::from_secs(300);
++
+ #[derive(Debug)]
+-struct Lookup(Servers);
++struct Lookup {
++    servers: Servers,
++    /// The addresses each host and port were last given, and when.
++    known: Mutex<HashMap<(String, u16), (Instant, Vec<SocketAddr>)>>,
++}
+ 
+ impl Resolver for Lookup {
+     fn resolve(&self, uri: &Uri, _config: &Config, _timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+         let host = uri.host().ok_or_else(|| ureq::Error::BadUri(format!("{uri} names no host")))?;
+         let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("http") { 80 } else { 443 });
+-        let servers = self.0.lock().expect("the DNS servers are not held by a thread that panicked").clone();
+-        let found = dns::lookup(host, &servers).map_err(|e| ureq::Error::Io(std::io::Error::other(format!("{e:#}"))))?;
++        // The first connection to a name asks for it, and the others find it
++        // here: a hundred at once would otherwise ask a hundred times.
++        let mut known = self.known.lock().map_err(|_| ureq::Error::Io(std::io::Error::other("the DNS answers are held by a thread that panicked")))?;
++        let addrs = match known.get(&(host.to_string(), port)) {
++            Some((at, addrs)) if at.elapsed() < KEEP => addrs.clone(),
++            _ => {
++                let servers = self.servers.lock().expect("the DNS servers are not held by a thread that panicked").clone();
++                let found = dns::lookup(host, &servers).map_err(|e| ureq::Error::Io(std::io::Error::other(format!("{e:#}"))))?;
++                let addrs: Vec<SocketAddr> = found.into_iter().map(|address| SocketAddr::new(IpAddr::V4(address), port)).collect();
++                known.insert((host.to_string(), port), (Instant::now(), addrs.clone()));
++                addrs
++            }
++        };
++        drop(known);
+         let mut out = self.empty();
+         // As many as it holds; the rest are not tried.
+-        for address in found {
+-            if out.try_push(SocketAddr::new(IpAddr::V4(address), port)).is_err() {
++        for address in addrs {
++            if out.try_push(address).is_err() {
+                 break;
+             }
+         }
+@@ -50,5 +72,6 @@ pub fn agent(servers: Servers) -> ureq::Agent {
+         .timeout_per_write(Some(STALL))
+         .http_status_as_error(false)
+         .build();
+-    ureq::Agent::with_parts(config, DefaultConnector::new(), Lookup(servers))
++    let lookup = Lookup { servers, known: Mutex::new(HashMap::new()) };
++    ureq::Agent::with_parts(config, DefaultConnector::new(), lookup)
+ }
+diff --git a/crates/skyward-net/src/lib.rs b/crates/skyward-net/src/lib.rs
+index 1e33a39..b8ee73b 100644
+--- a/crates/skyward-net/src/lib.rs
++++ b/crates/skyward-net/src/lib.rs
+@@ -5,6 +5,7 @@ pub mod github;
+ pub mod http;
+ #[cfg(target_os = "android")]
+ pub mod iface;
++pub mod official;
+ pub mod reach;
+ pub mod release;
+ pub mod supplicant;
+diff --git a/crates/skyward-net/src/official.rs b/crates/skyward-net/src/official.rs
+new file mode 100644
+index 0000000..40a82a6
+--- /dev/null
++++ b/crates/skyward-net/src/official.rs
+@@ -0,0 +1,986 @@
++//! The full package of a system: from the phone maker's update server,
++//! from the maker's page for the phone, or from a place the user names.
++//!
++//! The stock updater answers for the installed system only, and its answer
++//! can be older than the page the maker keeps for the phone, so a page is
++//! read when the server has nothing. The page for each phone lists every
++//! system the maker shipped, with the full package of each.
++
++use anyhow::{Context, Result};
++use std::cmp::Ordering;
++
++pub use ureq::Agent;
++
++use crate::release::{self, Installed};
++use skyward_config::{Device, Update};
++
++/// Where the pages for each phone are.
++const MIROM: &str = "https://mirom.ezbox.idv.tw/phone";
++
++/// A full package of a system, as the update page downloads it.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct FullPackage {
++    /// The system's version, such as OS3.0.308.0.WNKCNXM.
++    pub version: String,
++    /// The Android it is built on, such as 16, where the phone says.
++    pub android: Option<String>,
++    /// The package's own name.
++    pub name: String,
++    /// Where it is downloaded, over HTTPS.
++    pub url: String,
++    /// How many bytes it is, where the page or the server says.
++    pub size: Option<u64>,
++    /// The package's MD5, in hex, where the page or the server says.
++    pub md5: Option<String>,
++    /// Where it was found.
++    pub source: Source,
++}
++
++/// Where a full package was found.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub enum Source {
++    /// The phone maker's update server.
++    MiuiServer,
++    /// The page for the phone on mirom.ezbox.idv.tw, and the address of it
++    /// that was read.
++    MiRomIndex(String),
++    /// A place the user named in `[update] fullrom` or `[update] source`.
++    Custom(String),
++}
++
++/// Why a full package could not be had, as the update page shows it.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Failure {
++    /// The server's name could not be looked up.
++    Dns,
++    /// The server did not answer in time.
++    Timeout,
++    /// The server answered a status this does not take.
++    Http(u16),
++    /// The answer is not a page this can read, or it names no package.
++    Parse,
++    /// The source is not an HTTPS link to the phone's own package.
++    Address,
++    /// Anything else the network met.
++    Other,
++}
++
++impl std::fmt::Display for Failure {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            Failure::Dns => f.write_str("the server's name could not be looked up"),
++            Failure::Timeout => f.write_str("the server did not answer in time"),
++            Failure::Http(code) => write!(f, "the server answered {code}"),
++            Failure::Parse => f.write_str("the page for the phone could not be read"),
++            Failure::Address => f.write_str("the source is not an HTTPS link to the phone's package"),
++            Failure::Other => f.write_str("the package could not be got"),
++        }
++    }
++}
++
++impl std::error::Error for Failure {}
++
++impl Failure {
++    /// What went wrong with `error`, for a page to say as much as it can.
++    ///
++    /// The errors this module raises itself carry enough to tell the groups
++    /// apart; a name that could not be looked up and a server that answered
++    /// nothing are told apart from the layers ureq and the network leave.
++    pub fn classify(error: &anyhow::Error) -> Failure {
++        if let Some(status) = error.downcast_ref::<Status>() {
++            return Failure::Http(status.0);
++        }
++        if error.downcast_ref::<Address>().is_some() {
++            return Failure::Address;
++        }
++        if error.downcast_ref::<Unreadable>().is_some() {
++            return Failure::Parse;
++        }
++        if let Some(error) = error.downcast_ref::<ureq::Error>() {
++            return Failure::of_ureq(error);
++        }
++        if let Some(error) = error.downcast_ref::<std::io::Error>() {
++            return Failure::of_io(error);
++        }
++        // The update server's own errors are worded, not typed.
++        for cause in error.chain() {
++            if let Some(code) = answered(&cause.to_string()) {
++                return Failure::Http(code);
++            }
++        }
++        Failure::Other
++    }
++
++    fn of_ureq(error: &ureq::Error) -> Failure {
++        match error {
++            ureq::Error::Timeout(_) => Failure::Timeout,
++            ureq::Error::HostNotFound => Failure::Dns,
++            ureq::Error::StatusCode(code) => Failure::Http(*code),
++            ureq::Error::Io(error) => Failure::of_io(error),
++            _ => Failure::Other,
++        }
++    }
++
++    fn of_io(error: &std::io::Error) -> Failure {
++        let text = error.to_string().to_ascii_lowercase();
++        if text.contains("dns") || text.contains("does not exist") || text.contains("has no ipv4") || text.contains("look up") {
++            Failure::Dns
++        } else if error.kind() == std::io::ErrorKind::TimedOut || text.contains("timed out") || text.contains("timeout") {
++            Failure::Timeout
++        } else {
++            Failure::Other
++        }
++    }
++}
++
++/// The full package of the newest system for `device`.
++///
++/// A source the user named is taken first. Without one the maker's page for
++/// the phone is read: [`full_package_with`] is the one that also asks the
++/// maker's own update server, as it needs the installed system to ask of.
++pub fn full_package(agent: &Agent, device: &Device, update: Option<&Update>) -> Result<FullPackage> {
++    full_package_with(agent, device, None, update)
++}
++
++/// The full package of the newest system for `device`, asking `server` about
++/// `installed` first.
++///
++/// A source the user named is taken first, then the maker's update server,
++/// and then the maker's page for the phone, which knows the newest system
++/// even when the installed one is the newest so the server has nothing to
++/// answer, and when the phone never asked the server at all.
++pub fn full_package_with(
++    agent: &Agent,
++    device: &Device,
++    installed: Option<&Installed>,
++    update: Option<&Update>,
++) -> Result<FullPackage> {
++    let codename = device.codename.trim();
++    check_codename(codename)?;
++    if let Some(source) = update.and_then(|update| update.fullrom.as_deref()).map(str::trim).filter(|source| !source.is_empty()) {
++        return named_source(agent, codename, installed, source);
++    }
++    if let Some(source) = custom_source(update) {
++        return named_source(agent, codename, installed, &source);
++    }
++    let mut asked = None;
++    if let (Some(update), Some(installed)) = (update, installed) {
++        match from_server(agent, codename, installed, update) {
++            Ok(Some(package)) => return Ok(package),
++            Ok(None) => {}
++            Err(error) => asked = Some(error),
++        }
++    }
++    let index = format!("{MIROM}/{codename}/");
++    let page = match get(agent, &index) {
++        Ok(page) => page,
++        Err(error) => return Err(with_asked(error, asked)),
++    };
++    let region = Region::of(installed.map(|installed| installed.device.as_str()));
++    match parse_index(&page, codename, region, &index) {
++        Ok(package) => Ok(package),
++        Err(error) => Err(with_asked(error, asked)),
++    }
++}
++
++/// The source the user named in `[update] source`, when it is not one of the
++/// names that stand for the maker's own: `auto`, `official`, `miui`,
++/// `skyward`, `github`.
++pub fn custom_source(update: Option<&Update>) -> Option<String> {
++    let source = update?.source.as_deref()?.trim();
++    if source.is_empty() || is_mode(source) {
++        return None;
++    }
++    Some(source.to_string())
++}
++
++fn is_mode(source: &str) -> bool {
++    matches!(source.to_ascii_lowercase().as_str(), "auto" | "official" | "miui" | "skyward" | "github")
++}
++
++/// A source the user named: a package, a page that lists them, or a template
++/// with `{codename}` and `{version}` in it that makes either.
++fn named_source(agent: &Agent, codename: &str, installed: Option<&Installed>, source: &str) -> Result<FullPackage> {
++    if !source.starts_with("https://") {
++        return Err(bad_address(source, "it is not an HTTPS address"));
++    }
++    let url = expand(source, codename, installed.map(|installed| installed.version.as_str()))?;
++    if is_package_url(&url) {
++        return direct_package(&url, codename, Source::Custom(source.to_string()));
++    }
++    let page = get(agent, &url)?;
++    let region = Region::of(installed.map(|installed| installed.device.as_str()));
++    let mut package = parse_index(&page, codename, region, &url)?;
++    package.source = Source::Custom(source.to_string());
++    Ok(package)
++}
++
++/// The source with the phone's and the system's names in place of the
++/// placeholders in it.
++fn expand(source: &str, codename: &str, version: Option<&str>) -> Result<String> {
++    let mut url = source.replace("{codename}", codename);
++    if url.contains("{version}") {
++        let version = version.map(str::trim).filter(|version| !version.is_empty());
++        let Some(version) = version else {
++            return Err(bad_address(source, "it names a version, and the installed system does not say which it is"));
++        };
++        url = url.replace("{version}", version);
++    }
++    Ok(url)
++}
++
++/// The package a link names, with no page or page section to read.
++fn direct_package(url: &str, codename: &str, source: Source) -> Result<FullPackage> {
++    let name = check_package(url, codename)?;
++    Ok(FullPackage {
++        version: version_of(name).unwrap_or_else(|| stem_of(name).to_string()),
++        android: android_of(name),
++        name: name.to_string(),
++        url: url.to_string(),
++        size: None,
++        md5: None,
++        source,
++    })
++}
++
++/// The newest system the maker's update server knows of, and its package.
++fn from_server(agent: &Agent, codename: &str, installed: &Installed, update: &Update) -> Result<Option<FullPackage>> {
++    let server = update.server.trim();
++    if server.is_empty() {
++        return Ok(None);
++    }
++    let mut installed = installed.clone();
++    if installed.android.trim().is_empty() {
++        installed.android = "0".into();
++    }
++    let Some(answer) = release::ask(agent, server, &installed)? else { return Ok(None) };
++    let Some(url) = secure_url(&answer.urls) else {
++        return Err(unreadable(format!("the update server names no place to download {}", answer.name)));
++    };
++    let name = check_package(&url, codename)?.to_string();
++    let size = match release::length(agent, &url) {
++        Ok(size) => Some(size),
++        Err(_) => bytes(&answer.size),
++    };
++    let version = match answer.version.trim() {
++        "" => version_of(&name).unwrap_or_default(),
++        version => version.to_string(),
++    };
++    Ok(Some(FullPackage {
++        version,
++        android: android_major(&installed.android),
++        name,
++        url,
++        size,
++        md5: (!answer.md5.is_empty()).then(|| answer.md5.to_ascii_lowercase()),
++        source: Source::MiuiServer,
++    }))
++}
++
++/// The first address the server gave that keeps to HTTPS; one that does not
++/// is taken over HTTPS, which the maker's own hosts serve alike.
++fn secure_url(urls: &[String]) -> Option<String> {
++    urls.iter().find(|url| url.starts_with("https://")).cloned().or_else(|| {
++        urls.iter().find_map(|url| url.strip_prefix("http://").map(|rest| format!("https://{rest}")))
++    })
++}
++
++/// The newest full package the maker's page for the phone lists, in the
++/// section for the region the phone is for.
++fn parse_index(page: &str, codename: &str, region: Region, index: &str) -> Result<FullPackage> {
++    let sections = sections(page);
++    let chosen = sections.iter().find(|(title, _)| region.is(title)).map(|(_, body)| *body);
++    let mut found = chosen.and_then(|body| package_in(body, codename));
++    if found.is_none() {
++        // A page that puts no heading over its packages, or headings this
++        // does not know: take it whole.
++        found = package_in(page, codename);
++    }
++    let found = found.ok_or_else(|| unreadable(format!("the page {index} names no full package for {codename}")))?;
++    Ok(found.into_package(Source::MiRomIndex(index.to_string())))
++}
++
++fn with_asked(error: anyhow::Error, asked: Option<anyhow::Error>) -> anyhow::Error {
++    match asked {
++        Some(asked) => error.context(format!("the update server did not have it either: {asked:#}")),
++        None => error,
++    }
++}
++
++/// One page of a page's sections: its heading, and what is under it.
++fn sections(page: &str) -> Vec<(String, &str)> {
++    let mut sections = Vec::new();
++    let mut at = 0;
++    while let Some(found) = page[at..].find("<h4") {
++        let open = at + found;
++        let Some(found) = page[open..].find("</h4>") else { break };
++        let close = open + found;
++        let Some(found) = page[open..close].find('>') else { break };
++        let title = clean(&page[open + found + 1..close]);
++        let body = close + "</h4>".len();
++        let end = page[body..].find("<h4").map(|found| body + found).unwrap_or(page.len());
++        sections.push((title, &page[body..end]));
++        at = end;
++    }
++    sections
++}
++
++/// The packages a section lists, with the newest full one chosen.
++fn package_in(body: &str, codename: &str) -> Option<Found> {
++    let block = full_package_block(body).unwrap_or(body);
++    let latest = field(body, "最新版本").map(str::to_string);
++    let fallback_android = field(body, "Android").and_then(android_major);
++    let mut found = Vec::new();
++    for href in hrefs(block) {
++        let name = package_name(href);
++        let lower = name.to_ascii_lowercase();
++        if !href.starts_with("https://") || !lower.ends_with(".zip") || !lower.contains(&codename.to_ascii_lowercase()) {
++            continue;
++        }
++        // An incremental package patches the installed one; it is not a
++        // system to write in full.
++        if lower.contains("ota_incremental") {
++            continue;
++        }
++        let version = version_of(name).or_else(|| latest.clone()).unwrap_or_else(|| stem_of(name).to_string());
++        found.push(Found {
++            version,
++            android: android_of(name).or_else(|| fallback_android.clone()),
++            name: name.to_string(),
++            url: href.to_string(),
++            size: None,
++            md5: None,
++            full: name.to_ascii_lowercase().contains("ota_full"),
++        });
++    }
++    if found.is_empty() {
++        return None;
++    }
++    // The maker serves one package from two hosts, and both are listed: it
++    // is one package.
++    found.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| rank(&a.url).cmp(&rank(&b.url))));
++    found.dedup_by(|a, b| a.name == b.name);
++    // A page that lists systems as well as the newest one says which is the
++    // newest; without that, the versions decide.
++    if let Some(latest) = latest.as_deref() {
++        found.sort_by_key(|found| !found.name.contains(latest));
++    }
++    let mut full: Vec<Found> = found.iter().filter(|found| found.full).cloned().collect();
++    let candidates = if full.is_empty() { found } else { std::mem::take(&mut full) };
++    let only = candidates.len() == 1;
++    let mut best = candidates.into_iter().reduce(|best, next| if better(&next, &best) { next } else { best })?;
++    // The size and the MD5 under the heading are the one package's while
++    // there is one package; beside several they could be any of them.
++    if only {
++        best.size = field(block, "大小").and_then(bytes);
++        best.md5 = field(block, "MD5").filter(|md5| is_md5(md5)).map(|md5| md5.to_ascii_lowercase());
++    }
++    Some(best)
++}
++
++#[derive(Debug, Clone)]
++struct Found {
++    version: String,
++    android: Option<String>,
++    name: String,
++    url: String,
++    size: Option<u64>,
++    md5: Option<String>,
++    /// Whether the name says it is a full package, not an incremental one.
++    full: bool,
++}
++
++impl Found {
++    fn into_package(self, source: Source) -> FullPackage {
++        FullPackage {
++            version: self.version,
++            android: self.android,
++            name: self.name,
++            url: self.url,
++            size: self.size,
++            md5: self.md5,
++            source,
++        }
++    }
++}
++
++/// Which of two packages of the same phone is the newer, and on the same
++/// system, the host the maker's own comes first from.
++fn better(candidate: &Found, best: &Found) -> bool {
++    match compare_versions(&candidate.version, &best.version) {
++        Ordering::Greater => true,
++        Ordering::Less => false,
++        Ordering::Equal => rank(&candidate.url) < rank(&best.url),
++    }
++}
++
++fn rank(url: &str) -> u8 {
++    let host = url.split("://").nth(1).and_then(|rest| rest.split('/').next()).unwrap_or_default();
++    if host.starts_with("bigota.") {
++        0
++    } else if host.starts_with("hugeota.") {
++        1
++    } else {
++        2
++    }
++}
++
++/// The newest version first: the numbers in a version compare as numbers, so
++/// OS3.0.99 is older than OS3.0.100, and the names as the maker writes them.
++fn compare_versions(a: &str, b: &str) -> Ordering {
++    let a = version_parts(a);
++    let b = version_parts(b);
++    for (left, right) in a.iter().zip(b.iter()) {
++        let order = match (left.0, right.0) {
++            (true, true) => compare_numbers(left.1, right.1),
++            (false, false) => left.1.to_ascii_lowercase().cmp(&right.1.to_ascii_lowercase()),
++            (true, false) => Ordering::Greater,
++            (false, true) => Ordering::Less,
++        };
++        if order != Ordering::Equal {
++            return order;
++        }
++    }
++    a.len().cmp(&b.len())
++}
++
++fn compare_numbers(a: &str, b: &str) -> Ordering {
++    let a = a.trim_start_matches('0');
++    let b = b.trim_start_matches('0');
++    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
++}
++
++/// A version cut at its letters and its numbers: `(is a number, the part)`.
++fn version_parts(text: &str) -> Vec<(bool, &str)> {
++    let mut parts = Vec::new();
++    let mut start = None;
++    let mut digits = false;
++    for (at, c) in text.char_indices() {
++        if !c.is_ascii_alphanumeric() {
++            if let Some(from) = start.take() {
++                parts.push((digits, &text[from..at]));
++            }
++            continue;
++        }
++        let this = c.is_ascii_digit();
++        match start {
++            None => {
++                start = Some(at);
++                digits = this;
++            }
++            Some(from) if this != digits => {
++                parts.push((digits, &text[from..at]));
++                start = Some(at);
++                digits = this;
++            }
++            Some(_) => {}
++        }
++    }
++    if let Some(from) = start {
++        parts.push((digits, &text[from..]));
++    }
++    parts
++}
++
++/// The block a page keeps the full package in, where it has the maker's
++/// labels.
++fn full_package_block(body: &str) -> Option<&str> {
++    let at = body.find("卡刷包")?;
++    let rest = &body[at..];
++    let end = rest.find("</dl>").map(|found| found + "</dl>".len()).unwrap_or(rest.len());
++    Some(&rest[..end])
++}
++
++/// The links in `html`, as they are written.
++fn hrefs(html: &str) -> Vec<&str> {
++    let mut links = Vec::new();
++    let mut at = 0;
++    while let Some(found) = html[at..].find("href=\"") {
++        let start = at + found + "href=\"".len();
++        let Some(found) = html[start..].find('"') else { break };
++        links.push(&html[start..start + found]);
++        at = start + found + 1;
++    }
++    links
++}
++
++/// The text under `label` up to its next tag, as a `<dt>`/`<dd>` pair
++/// writes it.
++fn field<'a>(html: &'a str, label: &str) -> Option<&'a str> {
++    let at = html.find(label)?;
++    let after = &html[at + label.len()..];
++    let end = after.find("</dd>")?;
++    let after = &after[..end];
++    let dd = after.find("<dd")?;
++    let after = &after[dd..];
++    let gt = after.find('>')?;
++    let value = &after[gt + 1..];
++    let value = &value[..value.find('<').unwrap_or(value.len())];
++    let value = value.trim();
++    (!value.is_empty()).then_some(value)
++}
++
++/// The text of a heading, with the entities and tags in it left as they are:
++/// only the region's name is read from it.
++fn clean(text: &str) -> String {
++    let mut out = String::new();
++    let mut in_tag = false;
++    for c in text.chars() {
++        match c {
++            '<' => in_tag = true,
++            '>' => in_tag = false,
++            _ if !in_tag => out.push(c),
++            _ => {}
++        }
++    }
++    out.trim().to_string()
++}
++
++/// The region of the maker's page a phone's system is for, as the device
++/// name the stock server knows the phone by says.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Region {
++    Cn,
++    Global,
++    Eea,
++    Russia,
++    Taiwan,
++    India,
++    Indonesia,
++}
++
++impl Region {
++    fn of(device: Option<&str>) -> Region {
++        let Some(device) = device else { return Region::Cn };
++        let Some((_, rest)) = device.split_once('_') else { return Region::Cn };
++        match rest {
++            "global" => Region::Global,
++            "eea_global" => Region::Eea,
++            "ru_global" => Region::Russia,
++            "tw_global" => Region::Taiwan,
++            "in_global" => Region::India,
++            "id_global" => Region::Indonesia,
++            _ => Region::Cn,
++        }
++    }
++
++    fn is(self, title: &str) -> bool {
++        match self {
++            Region::Cn => title.contains("大陸") || title.contains("中國") || title.contains("中国"),
++            Region::Global => title.contains("國際") || title.contains("国际"),
++            Region::Eea => title.contains("EEA") || title.contains("歐洲") || title.contains("欧洲"),
++            Region::Russia => title.contains("俄羅斯") || title.contains("俄罗斯"),
++            Region::Taiwan => title.contains("台灣") || title.contains("台湾"),
++            Region::India => title.contains("印度"),
++            Region::Indonesia => title.contains("印尼"),
++        }
++    }
++}
++
++fn check_codename(codename: &str) -> Result<()> {
++    let ok = !codename.is_empty() && codename.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
++    if !ok {
++        anyhow::bail!("{codename:?} is not a phone's codename");
++    }
++    Ok(())
++}
++
++/// The file a link names, with the page or the query after it cut off.
++fn package_name(url: &str) -> &str {
++    let path = url.split(['?', '#']).next().unwrap_or(url);
++    path.rsplit('/').next().unwrap_or(path)
++}
++
++fn is_package_url(url: &str) -> bool {
++    package_name(url).to_ascii_lowercase().ends_with(".zip")
++}
++
++fn stem_of(name: &str) -> &str {
++    name.strip_suffix(".zip").or_else(|| name.strip_suffix(".ZIP")).unwrap_or(name)
++}
++
++/// Check the link is a full package of `codename` over HTTPS, and name it.
++fn check_package<'a>(url: &'a str, codename: &str) -> Result<&'a str> {
++    if !url.starts_with("https://") {
++        return Err(bad_address(url, "it is not an HTTPS address"));
++    }
++    let name = package_name(url);
++    if !name.to_ascii_lowercase().ends_with(".zip") {
++        return Err(bad_address(url, "its file is not a .zip package"));
++    }
++    if !name.to_ascii_lowercase().contains(&codename.to_ascii_lowercase()) {
++        return Err(bad_address(url, format!("its file is not for {codename}")));
++    }
++    Ok(name)
++}
++
++/// The system's version as the package's name writes it, such as
++/// OS3.0.308.0.WNKCNXM out of
++/// `vermeer-ota_full-OS3.0.308.0.WNKCNXM-user-16.0-0534f299eb.zip`.
++fn version_of(name: &str) -> Option<String> {
++    let parts: Vec<&str> = stem_of(name).split('-').collect();
++    if let Some(at) = parts
++        .iter()
++        .position(|part| part.eq_ignore_ascii_case("ota_full") || part.eq_ignore_ascii_case("ota_incremental"))
++    {
++        if let Some(version) = parts.get(at + 1) {
++            if looks_like_version(version) {
++                return Some((*version).to_string());
++            }
++        }
++    }
++    if let Some(version) = parts.iter().find(|part| looks_like_version(part)) {
++        return Some((*version).to_string());
++    }
++    // A name the maker did not choose: the last part that reads as one.
++    parts
++        .iter()
++        .rev()
++        .find(|part| part.contains('.') && part.chars().any(|c| c.is_ascii_digit()))
++        .map(|part| (*part).to_string())
++}
++
++fn looks_like_version(part: &str) -> bool {
++    let upper = part.to_ascii_uppercase();
++    (upper.starts_with("OS") || upper.starts_with('V')) && part.contains('.') && part.chars().any(|c| c.is_ascii_digit())
++}
++
++/// The Android the package is built on, as its name writes it after `user`.
++fn android_of(name: &str) -> Option<String> {
++    let parts: Vec<&str> = name.split('-').collect();
++    let at = parts.iter().position(|part| part.eq_ignore_ascii_case("user"))?;
++    android_major(parts.get(at + 1)?)
++}
++
++fn android_major(text: &str) -> Option<String> {
++    let major = text.trim().split('.').next()?.trim();
++    (!major.is_empty() && major != "0" && major.chars().all(|c| c.is_ascii_digit())).then(|| major.to_string())
++}
++
++fn is_md5(text: &str) -> bool {
++    text.len() == 32 && text.chars().all(|c| c.is_ascii_hexdigit())
++}
++
++/// A size as a page writes it, such as 7.0G or 226M, in bytes of 1024.
++fn bytes(text: &str) -> Option<u64> {
++    let text = text.trim();
++    let at = text.find(|c: char| c.is_ascii_alphabetic())?;
++    let (number, unit) = text.split_at(at);
++    let number: f64 = number.trim().parse().ok()?;
++    let scale = match unit.trim().to_ascii_uppercase().as_str() {
++        "B" => 1.0,
++        "K" | "KB" => 1024.0,
++        "M" | "MB" => 1024.0 * 1024.0,
++        "G" | "GB" => 1024.0 * 1024.0 * 1024.0,
++        "T" | "TB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
++        _ => return None,
++    };
++    Some((number * scale) as u64)
++}
++
++/// A server that answered a status this does not take.
++#[derive(Debug)]
++struct Status(u16);
++
++impl std::fmt::Display for Status {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "the server answered {}", self.0)
++    }
++}
++
++impl std::error::Error for Status {}
++
++/// A source that is not an HTTPS link to the phone's own package.
++#[derive(Debug)]
++struct Address {
++    url: String,
++    why: String,
++}
++
++impl std::fmt::Display for Address {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "{} is not a place to download the phone's package: {}", self.url, self.why)
++    }
++}
++
++impl std::error::Error for Address {}
++
++/// An answer that is not a page this can read.
++#[derive(Debug)]
++struct Unreadable(String);
++
++impl std::fmt::Display for Unreadable {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(&self.0)
++    }
++}
++
++impl std::error::Error for Unreadable {}
++
++fn bad_address(url: &str, why: impl Into<String>) -> anyhow::Error {
++    anyhow::Error::new(Address { url: url.to_string(), why: why.into() })
++}
++
++fn unreadable(why: impl Into<String>) -> anyhow::Error {
++    anyhow::Error::new(Unreadable(why.into()))
++}
++
++/// A page, read as text.
++fn get(agent: &Agent, url: &str) -> Result<String> {
++    if !url.starts_with("https://") {
++        return Err(bad_address(url, "it is not an HTTPS address"));
++    }
++    let mut response = agent.get(url).call().with_context(|| format!("fetch {url}"))?;
++    let status = response.status();
++    if !status.is_success() {
++        return Err(anyhow::Error::new(Status(status.as_u16())).context(format!("fetch {url}")));
++    }
++    response.body_mut().read_to_string().with_context(|| format!("read the page {url}"))
++}
++
++/// A server's answer of an HTTP status, where it was worded rather than
++/// typed, such as the update server's.
++fn answered(text: &str) -> Option<u16> {
++    const SAID: &str = " answered ";
++    let at = text.find(SAID)? + SAID.len();
++    let digits: String = text[at..].chars().take_while(|c| c.is_ascii_digit()).collect();
++    (digits.len() == 3).then(|| digits.parse().ok()).flatten()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The part of https://mirom.ezbox.idv.tw/phone/vermeer/ that carries
++    /// the full packages, read on 2026-12-02.
++    const VERMEER: &str = r#"<header><h4 class="bg-light p-2 rounded">紅米 K70 &ndash; 大陸穩定版</h4></header>
++<dl class="row no-gutters mb-1">
++<dt class="col-4 col-sm-2 text-right dtCol">最新版本</dt>
++<dd class="col-8 col-sm-10">OS3.0.308.0.WNKCNXM<a class="ml-2" href="/phone/vermeer/roms-cn-stable/">(歷史版本)</a></dd>
++<dt class="col-4 col-sm-2 text-right dtCol">Android</dt><dd class="col-8 col-sm-10">16.0</dd>
++</dl>
++<dl class="row no-gutters mb-1">
++<dt class="col-4 col-sm-2 text-danger text-right dtCol">卡刷包</dt>
++<dd class="col-8 col-sm-10 text-danger">vermeer-ota_full-OS3.0.308.0.WNKCNXM-user-16.0-0534f299eb.zip</dd>
++<dt class="col-4 col-sm-2 text-right font-weight-normal dtCol">大小</dt><dd class="col-8 col-sm-10">7.0G</dd>
++<dt class="col-4 col-sm-2 text-right font-weight-normal dtCol">MD5</dt>
++<dd class="col-8 col-sm-10">0534f299eb014d7f9a14c92bb8454b8b</dd>
++<dt class="col-4 col-sm-2 text-right font-weight-normal dtCol">載點</dt>
++<dd class="col-8 col-sm-10">
++<a href="https://bigota.d.miui.com/OS3.0.308.0.WNKCNXM/vermeer-ota_full-OS3.0.308.0.WNKCNXM-user-16.0-0534f299eb.zip">下載</a>
++<a href="https://d.miwifi.com/d2r/?url=aHR0cHM6Ly9iaWdvdGEuZC5taXVpLmNvbS8=">下載到小米路由</a>
++<a href="https://hugeota.d.miui.com/OS3.0.308.0.WNKCNXM/vermeer-ota_full-OS3.0.308.0.WNKCNXM-user-16.0-0534f299eb.zip">分流 1</a>
++</dd>
++</dl>
++<dl class="row no-gutters mb-1">
++<dt class="col-4 col-sm-2 text-danger text-right dtCol">OTA包</dt>
++<dd class="col-8 col-sm-10 text-danger">vermeer-ota_incremental-OS3.0.307.0.WNKCNXM-OS3.0.308.0.WNKCNXM-user-16.0-a618532635.zip</dd>
++<dt class="col-4 col-sm-2 text-right font-weight-normal dtCol">大小</dt><dd class="col-8 col-sm-10">226M</dd>
++</dl>
++<header><h4 class="bg-light p-2 rounded">POCO F6 Pro &ndash; 國際穩定版</h4></header>
++<dl class="row no-gutters mb-1">
++<dt class="col-4 col-sm-2 text-right dtCol">最新版本</dt><dd class="col-8 col-sm-10">OS3.0.306.0.WNKMIXM</dd>
++<dt class="col-4 col-sm-2 text-right dtCol">Android</dt><dd class="col-8 col-sm-10">16.0</dd>
++</dl>
++<dl class="row no-gutters mb-1">
++<dt class="col-4 col-sm-2 text-danger text-right dtCol">卡刷包</dt>
++<dd class="col-8 col-sm-10 text-danger">vermeer_global-ota_full-OS3.0.306.0.WNKMIXM-user-16.0-0b08ae792e.zip</dd>
++<dt class="col-4 col-sm-2 text-right font-weight-normal dtCol">大小</dt><dd class="col-8 col-sm-10">6.7G</dd>
++<dt class="col-4 col-sm-2 text-right font-weight-normal dtCol">MD5</dt>
++<dd class="col-8 col-sm-10">0b08ae792e99a8c98f9cd1c338f037e4</dd>
++<dt class="col-4 col-sm-2 text-right font-weight-normal dtCol">載點</dt>
++<dd class="col-8 col-sm-10">
++<a href="https://bigota.d.miui.com/OS3.0.306.0.WNKMIXM/vermeer_global-ota_full-OS3.0.306.0.WNKMIXM-user-16.0-0b08ae792e.zip">下載</a>
++<a href="https://hugeota.d.miui.com/OS3.0.306.0.WNKMIXM/vermeer_global-ota_full-OS3.0.306.0.WNKMIXM-user-16.0-0b08ae792e.zip">分流 1</a>
++</dd>
++</dl>"#;
++
++    /// The same part of https://mirom.ezbox.idv.tw/phone/onyx/, read on
++    /// 2026-12-02.
++    const ONYX: &str = r#"<header><h4 class="bg-light p-2 rounded">紅米Turbo 4 Pro &ndash; 大陸穩定版</h4></header>
++<dl class="row no-gutters mb-1">
++<dt class="col-4 col-sm-2 text-right dtCol">最新版本</dt><dd class="col-8 col-sm-10">OS4.0.4.0.XOLCNXM</dd>
++<dt class="col-4 col-sm-2 text-right dtCol">Android</dt><dd class="col-8 col-sm-10">17.0</dd>
++</dl>
++<dl class="row no-gutters mb-1">
++<dt class="col-4 col-sm-2 text-danger text-right dtCol">卡刷包</dt>
++<dd class="col-8 col-sm-10 text-danger">onyx-ota_full-OS4.0.4.0.XOLCNXM-user-17.0-0343091c69.zip</dd>
++<dt class="col-4 col-sm-2 text-right font-weight-normal dtCol">大小</dt><dd class="col-8 col-sm-10">8.1G</dd>
++<dt class="col-4 col-sm-2 text-right font-weight-normal dtCol">MD5</dt>
++<dd class="col-8 col-sm-10">0343091c6993f187980ce0a96d0402e3</dd>
++<dt class="col-4 col-sm-2 text-right font-weight-normal dtCol">載點</dt>
++<dd class="col-8 col-sm-10">
++<a href="https://bigota.d.miui.com/OS4.0.4.0.XOLCNXM/onyx-ota_full-OS4.0.4.0.XOLCNXM-user-17.0-0343091c69.zip">下載</a>
++<a href="https://hugeota.d.miui.com/OS4.0.4.0.XOLCNXM/onyx-ota_full-OS4.0.4.0.XOLCNXM-user-17.0-0343091c69.zip">分流 1</a>
++</dd>
++</dl>
++<dl class="row no-gutters mb-1">
++<dt class="col-4 col-sm-2 text-danger text-right dtCol">線刷包</dt>
++<dd class="col-8 col-sm-10 text-danger">onyx_images_OS4.0.4.0.XOLCNXM_20261114.0000.00_17.0_cn_a7720b1b6c.tgz</dd>
++</dl>"#;
++
++    fn vermeer(region: Region) -> FullPackage {
++        parse_index(VERMEER, "vermeer", region, "https://mirom.ezbox.idv.tw/phone/vermeer/").unwrap()
++    }
++
++    #[test]
++    fn the_maker_page_gives_the_newest_full_package() {
++        let package = vermeer(Region::Cn);
++        assert_eq!(package.version, "OS3.0.308.0.WNKCNXM");
++        assert_eq!(package.android.as_deref(), Some("16"));
++        assert_eq!(package.name, "vermeer-ota_full-OS3.0.308.0.WNKCNXM-user-16.0-0534f299eb.zip");
++        assert_eq!(
++            package.url,
++            "https://bigota.d.miui.com/OS3.0.308.0.WNKCNXM/vermeer-ota_full-OS3.0.308.0.WNKCNXM-user-16.0-0534f299eb.zip",
++            "the maker's own host, not its mirror"
++        );
++        assert_eq!(package.size, Some(7 * 1024 * 1024 * 1024));
++        assert_eq!(package.md5.as_deref(), Some("0534f299eb014d7f9a14c92bb8454b8b"));
++        assert_eq!(package.source, Source::MiRomIndex("https://mirom.ezbox.idv.tw/phone/vermeer/".into()));
++    }
++
++    #[test]
++    fn a_global_phone_takes_its_own_system() {
++        let package = vermeer(Region::Global);
++        assert_eq!(package.version, "OS3.0.306.0.WNKMIXM");
++        assert_eq!(package.name, "vermeer_global-ota_full-OS3.0.306.0.WNKMIXM-user-16.0-0b08ae792e.zip");
++        assert_eq!(package.md5.as_deref(), Some("0b08ae792e99a8c98f9cd1c338f037e4"));
++    }
++
++    #[test]
++    fn the_onyx_page_gives_its_own_newest() {
++        let package = parse_index(ONYX, "onyx", Region::Cn, "https://mirom.ezbox.idv.tw/phone/onyx/").unwrap();
++        assert_eq!(package.version, "OS4.0.4.0.XOLCNXM");
++        assert_eq!(package.android.as_deref(), Some("17"));
++        assert_eq!(package.name, "onyx-ota_full-OS4.0.4.0.XOLCNXM-user-17.0-0343091c69.zip");
++        assert_eq!(package.size, Some(8697308774));
++        assert_eq!(package.md5.as_deref(), Some("0343091c6993f187980ce0a96d0402e3"));
++    }
++
++    #[test]
++    fn a_page_with_many_systems_gives_the_newest() {
++        let page = r#"<dl>
++<dt>最新版本</dt><dd>OS3.0.308.0.WNKCNXM</dd>
++<dt>卡刷包</dt>
++<dd><a href="https://example.host/OS3.0.306.0.WNKCNXM/vermeer-ota_full-OS3.0.306.0.WNKCNXM-user-16.0-aaaa.zip">old</a>
++<a href="http://example.host/OS3.0.309.0.WNKCNXM/vermeer-ota_full-OS3.0.309.0.WNKCNXM-user-16.0-bbbb.zip">plain</a>
++<a href="https://example.host/OS3.0.308.0.WNKCNXM/vermeer-ota_full-OS3.0.308.0.WNKCNXM-user-16.0-cccc.zip">new</a>
++<a href="https://example.host/other-ota_full-OS3.0.310.0.WNKCNXM-user-16.0-dddd.zip">another phone</a></dd>
++</dl>"#;
++        let package = parse_index(page, "vermeer", Region::Cn, "https://example.host/vermeer/").unwrap();
++        assert_eq!(package.version, "OS3.0.308.0.WNKCNXM", "the newest, and not another phone's");
++        assert!(package.url.starts_with("https://example.host/"));
++        assert_eq!(package.size, None);
++        assert_eq!(package.md5, None);
++    }
++
++    #[test]
++    fn a_source_can_name_the_phone_and_the_system() {
++        assert_eq!(
++            expand("https://example.host/{codename}/{version}/package.zip", "vermeer", Some("OS3.0.308.0.WNKCNXM")).unwrap(),
++            "https://example.host/vermeer/OS3.0.308.0.WNKCNXM/package.zip"
++        );
++        assert_eq!(
++            expand("https://example.host/{codename}/latest.zip", "onyx", None).unwrap(),
++            "https://example.host/onyx/latest.zip"
++        );
++        let error = expand("https://example.host/{version}/package.zip", "onyx", None).unwrap_err();
++        assert_eq!(Failure::classify(&error), Failure::Address);
++    }
++
++    #[test]
++    fn only_an_https_zip_of_the_phone_is_taken() {
++        let name = "vermeer-ota_full-OS3.0.308.0.WNKCNXM-user-16.0-0534f299eb.zip";
++        let url = format!("https://bigota.d.miui.com/OS3.0.308.0.WNKCNXM/{name}");
++        assert_eq!(check_package(&url, "vermeer").unwrap(), name);
++        let plain = format!("http://bigota.d.miui.com/{name}");
++        assert_eq!(check_package(&plain, "vermeer").unwrap_err().to_string(), format!("{plain} is not a place to download the phone's package: it is not an HTTPS address"));
++        assert_eq!(Failure::classify(&check_package("file:///cache/a.zip", "vermeer").unwrap_err()), Failure::Address);
++        assert_eq!(Failure::classify(&check_package("https://h/a.zip", "vermeer").unwrap_err()), Failure::Address);
++        assert_eq!(Failure::classify(&check_package("https://h/onyx-ota_full-OS4.0.4.0.XOLCNXM.zip", "vermeer").unwrap_err()), Failure::Address);
++    }
++
++    #[test]
++    fn a_custom_source_is_read_when_it_is_not_a_mode() {
++        let update = |source: Option<&str>| Update {
++            server: "https://update.miui.com/updates/miotaV3.php".into(),
++            skyward: None,
++            fullrom: None,
++            source: source.map(str::to_string),
++        };
++        assert_eq!(custom_source(None), None);
++        assert_eq!(custom_source(Some(&update(None))), None);
++        assert_eq!(custom_source(Some(&update(Some("  ")))), None);
++        assert_eq!(custom_source(Some(&update(Some("auto")))), None);
++        assert_eq!(custom_source(Some(&update(Some("Skyward")))), None);
++        let source = Some(&update(Some("https://example.host/vermeer/latest.zip")));
++        assert_eq!(custom_source(source).as_deref(), Some("https://example.host/vermeer/latest.zip"));
++    }
++
++    #[test]
++    fn a_device_name_says_which_region_its_system_is_for() {
++        assert_eq!(Region::of(None), Region::Cn);
++        assert_eq!(Region::of(Some("vermeer")), Region::Cn);
++        assert_eq!(Region::of(Some("vermeer_global")), Region::Global);
++        assert_eq!(Region::of(Some("nuwa_eea_global")), Region::Eea);
++        assert_eq!(Region::of(Some("nuwa_ru_global")), Region::Russia);
++        assert_eq!(Region::of(Some("nuwa_tw_global")), Region::Taiwan);
++        assert_eq!(Region::of(Some("nuwa_in_global")), Region::India);
++        assert_eq!(Region::of(Some("nuwa_id_global")), Region::Indonesia);
++        assert_eq!(Region::of(Some("nuwa_cn")), Region::Cn);
++        assert!(Region::Global.is("POCO F6 Pro &ndash; 國際穩定版"));
++        assert!(!Region::Global.is("紅米 K70 &ndash; 大陸穩定版"));
++        assert!(Region::Cn.is("紅米 K70 – 大陸穩定版"));
++    }
++
++    #[test]
++    fn a_version_is_read_out_of_a_package_name() {
++        assert_eq!(version_of("vermeer-ota_full-OS3.0.308.0.WNKCNXM-user-16.0-0534f299eb.zip").as_deref(), Some("OS3.0.308.0.WNKCNXM"));
++        assert_eq!(version_of("vermeer_global-ota_full-OS3.0.306.0.WNKMIXM-user-16.0-0b08ae792e.zip").as_deref(), Some("OS3.0.306.0.WNKMIXM"));
++        assert_eq!(version_of("ishtar-ota_incremental-OS3.0.306.0.WMACNXM-OS3.0.308.0.WMACNXM-user-16.0-33f55688b4.zip").as_deref(), Some("OS3.0.306.0.WMACNXM"));
++        assert_eq!(version_of("V14.0.5.0.TLCCNXM-ota_full-user-13.0-aaaaaaaaaa.zip").as_deref(), Some("V14.0.5.0.TLCCNXM"));
++        assert_eq!(version_of("vermeer-2026.11.17.zip").as_deref(), Some("2026.11.17"));
++        assert_eq!(version_of("vermeer-latest.zip"), None);
++    }
++
++    #[test]
++    fn versions_compare_by_their_numbers() {
++        assert_eq!(compare_versions("OS3.0.308.0.WNKCNXM", "OS3.0.306.0.WNKCNXM"), Ordering::Greater);
++        assert_eq!(compare_versions("OS3.0.99.0.WNKCNXM", "OS3.0.100.0.WNKCNXM"), Ordering::Less);
++        assert_eq!(compare_versions("OS4.0.4.0.XOLCNXM", "OS3.0.308.0.WNKCNXM"), Ordering::Greater);
++        assert_eq!(compare_versions("V14.0.5.0.TLCCNXM", "V14.0.4.0.TLCCNXM"), Ordering::Greater);
++        assert_eq!(compare_versions("OS3.0.308.0.WNKCNXM", "OS3.0.308.0.WNKCNXM"), Ordering::Equal);
++    }
++
++    #[test]
++    fn a_size_is_read_in_bytes_of_1024() {
++        assert_eq!(bytes("7.0G"), Some(7 * 1024 * 1024 * 1024));
++        assert_eq!(bytes("226M"), Some(226 * 1024 * 1024));
++        assert_eq!(bytes("8.1G"), Some(8697308774));
++        assert_eq!(bytes("1.5K"), Some(1536));
++        assert_eq!(bytes("11.0 GB"), Some(11 * 1024 * 1024 * 1024));
++        assert_eq!(bytes("unknown"), None);
++        assert_eq!(bytes(""), None);
++    }
++
++    #[test]
++    fn a_failure_is_classified_for_the_page() {
++        let status = anyhow::Error::new(Status(503)).context("fetch https://example.host/");
++        assert_eq!(Failure::classify(&status), Failure::Http(503));
++        assert_eq!(status.to_string(), "fetch https://example.host/");
++        let answered = anyhow::anyhow!("ask https://update.miui.com/updates/miotaV3.php: it answered 403 Forbidden");
++        assert_eq!(Failure::classify(&answered), Failure::Http(403));
++        let address = check_package("http://example.host/vermeer.zip", "vermeer").unwrap_err();
++        assert_eq!(Failure::classify(&address), Failure::Address);
++        assert_eq!(Failure::classify(&unreadable("no package")), Failure::Parse);
++        let dns = anyhow::Error::new(std::io::Error::other("the DNS server at 1.1.1.1 did not answer over UDP, nor over TCP"));
++        assert_eq!(Failure::classify(&dns), Failure::Dns);
++        let timeout = anyhow::Error::new(std::io::Error::new(std::io::ErrorKind::TimedOut, "took too long"));
++        assert_eq!(Failure::classify(&timeout), Failure::Timeout);
++        assert_eq!(Failure::classify(&anyhow::Error::new(ureq::Error::HostNotFound)), Failure::Dns);
++        assert_eq!(Failure::classify(&anyhow::Error::new(ureq::Error::StatusCode(500))), Failure::Http(500));
++        assert_eq!(Failure::classify(&anyhow::anyhow!("something else")), Failure::Other);
++        assert_eq!(Failure::Http(404).to_string(), "the server answered 404");
++        assert_eq!(Failure::Address.to_string(), "the source is not an HTTPS link to the phone's package");
++    }
++}
+diff --git a/crates/skyward-net/src/supplicant.rs b/crates/skyward-net/src/supplicant.rs
+index 8b90fc5..972bc0f 100644
+--- a/crates/skyward-net/src/supplicant.rs
++++ b/crates/skyward-net/src/supplicant.rs
+@@ -168,6 +168,9 @@ pub fn network_commands(id: u32, ssid: &[u8], security: Security, password: &str
+         Security::Psk => {
+             commands.push(set("key_mgmt", "WPA-PSK WPA-PSK-SHA256".into()));
+             commands.push(set("psk", psk()?));
++            // Optional: an access point that asks for the management frame
++            // protection gets it, one that does not is joined as before.
++            commands.push(set("ieee80211w", "1".into()));
+         }
+         Security::Sae => {
+             ensure!(!password.is_empty(), "a WPA3 password is not empty");
+@@ -397,7 +400,7 @@ mod tests {
+         let wpa2 = network_commands(0, "Skyward客厅".as_bytes(), Security::Psk, "pass\"word", false).unwrap();
+         assert_eq!(
+             wpa2,
+-            ["SET_NETWORK 0 ssid 536b7977617264e5aea2e58e85", "SET_NETWORK 0 key_mgmt WPA-PSK WPA-PSK-SHA256", "SET_NETWORK 0 psk \"pass\"word\""]
++            ["SET_NETWORK 0 ssid 536b7977617264e5aea2e58e85", "SET_NETWORK 0 key_mgmt WPA-PSK WPA-PSK-SHA256", "SET_NETWORK 0 psk \"pass\"word\"", "SET_NETWORK 0 ieee80211w 1"]
+         );
+         let wpa3 = network_commands(2, b"Skyward",Security::Sae, "short", false).unwrap();
+         assert_eq!(wpa3[1..], ["SET_NETWORK 2 key_mgmt SAE", "SET_NETWORK 2 sae_password 73686f7274", "SET_NETWORK 2 ieee80211w 2"]);

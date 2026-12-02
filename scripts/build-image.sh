@@ -6,7 +6,7 @@
 #   SKYWARD_BIN   手机侧 skyward，默认 build/phone/aarch64-linux-android/release/skyward
 #   SYSTEM_INIT   手机侧 system-init，默认 build/system-init/aarch64-linux-android/release/system-init
 #   PACK          宿主侧 skyward-pack，默认 build/host/release/skyward-pack[.exe]
-#   OUT           输出镜像，默认 out/skyward-v0.3.1-onyx.2-OS4.0.2.0.XOLCNXM.img
+#   OUT           输出镜像，默认 out/skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,13 +16,16 @@ SKYWARD_BIN="${SKYWARD_BIN:-$ROOT/build/phone/aarch64-linux-android/release/skyw
 SYSTEM_INIT="${SYSTEM_INIT:-$ROOT/build/system-init/aarch64-linux-android/release/system-init}"
 PACK="${PACK:-$ROOT/build/host/release/skyward-pack}"
 [[ -x "$PACK" ]] || PACK="$PACK.exe"
-OUT="${OUT:-$ROOT/out/skyward-v0.3.1-onyx.2-OS4.0.2.0.XOLCNXM.img}"
+OUT="${OUT:-$ROOT/out/skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img}"
 FONT="${FONT:-$ROOT/vendor/skyward/resources/fonts/MiSansVF.ttf}"
 MONO="${MONO:-$ROOT/vendor/skyward/resources/fonts/KirkMono-Regular.ttf}"
 MONO_LICENSE="${MONO_LICENSE:-$ROOT/vendor/skyward/resources/fonts/KirkMono-OFL.txt}"
 SHIM="${SHIM:-$ROOT/build/phone/wpa-aidl-shim.so}"
+# 一键 Root 的引导资产（kptools / kpimg / SukiSU Nova 安装包）。
+ROOT_ASSETS="${ROOT_ASSETS:-$ROOT/assets/root}"
 
-for f in "$STOCK" "$SKYWARD_BIN" "$SYSTEM_INIT" "$PACK" "$FONT" "$MONO" "$MONO_LICENSE"; do
+for f in "$STOCK" "$SKYWARD_BIN" "$SYSTEM_INIT" "$PACK" "$FONT" "$MONO" "$MONO_LICENSE" \
+         "$ROOT_ASSETS/kptools" "$ROOT_ASSETS/kpimg" "$ROOT_ASSETS/sukisu-nova.apk"; do
   if [[ ! -f "$f" ]]; then
     echo "缺少输入：$f" >&2
     exit 1
@@ -44,6 +47,9 @@ echo "==> 打镜像"
   --mono "$MONO" \
   --mono-license "$MONO_LICENSE" \
   ${SHIM:+--extra "skyward/wpa-aidl-shim.so=$SHIM"} \
+  --extra "skyward/kptools=$ROOT_ASSETS/kptools" \
+  --extra "skyward/kpimg=$ROOT_ASSETS/kpimg" \
+  --extra "skyward/sukisu-nova.apk=$ROOT_ASSETS/sukisu-nova.apk" \
   --out "$OUT"
 
 size=$(stat -c%s "$OUT" 2>/dev/null || stat -f%z "$OUT")

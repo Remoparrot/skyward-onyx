@@ -1,0 +1,98 @@
+diff --git a/crates/skyward-config/src/lib.rs b/crates/skyward-config/src/lib.rs
+index c5eda3d..f13241e 100644
+--- a/crates/skyward-config/src/lib.rs
++++ b/crates/skyward-config/src/lib.rs
+@@ -122,6 +122,10 @@ pub struct Wlan {
+     /// the libraries of the vendor interface the phone was built against.
+     #[serde(default)]
+     pub libraries: Vec<String>,
++    /// A library preloaded into the supplicant, for a vendor build whose
++    /// AIDL service the recovery's service directory does not describe.
++    #[serde(default)]
++    pub preload: Option<String>,
+     /// The service it registers with the service directory as it starts,
+     /// which the directory takes only from a program the running system
+     /// describes.
+@@ -172,10 +176,35 @@ pub struct Firmware {
+ 
+ /// The phone maker's update server, which the stock updater asks about the
+ /// installed system.
++///
++/// ```toml
++/// [update]
++/// server = "https://update.miui.com/updates/miotaV3.php"
++/// # Where the full package of the newest system is taken from, when it is
++/// # not the maker's own server: a link to the package, a page that lists
++/// # them, or a template with `{codename}` and `{version}` in it.
++/// # fullrom = "https://example.com/full/{codename}/{version}.zip"
++/// # The source the update page starts on: "auto" for the maker's own, or a
++/// # link as `fullrom` takes one.
++/// # source = "auto"
++/// ```
+ #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+ pub struct Update {
+     /// Where the questions are sent.
+     pub server: String,
++    /// The GitHub repository whose releases update Skyward itself, as
++    /// `owner/name`; the upstream one where none is named.
++    #[serde(default)]
++    pub skyward: Option<String>,
++    /// Where the full package of the newest system is taken from, when it
++    /// is not the maker's own server: a link to the package, a page that
++    /// lists them, or a template with `{codename}` and `{version}` in it.
++    #[serde(default)]
++    pub fullrom: Option<String>,
++    /// The source the update page starts on: `auto` for the maker's own, or
++    /// a place the user names, as `fullrom` takes it.
++    #[serde(default)]
++    pub source: Option<String>,
+ }
+ 
+ /// What a backup takes in and leaves out beyond what every Android phone
+@@ -220,7 +249,19 @@ pub struct Haptics {
+     pub click: Option<i16>,
+     /// The file the driver says the motor's resonant frequency in, in
+     /// tenths of a hertz whatever its label.
++    #[serde(default)]
+     pub resonance: String,
++    /// The driver's own switch, for a motor whose force-feedback interface
++    /// takes a waveform format of its own, and the files that set what it
++    /// plays.
++    #[serde(default)]
++    pub activate: Option<String>,
++    #[serde(default)]
++    pub duration: Option<String>,
++    #[serde(default)]
++    pub effect: Option<String>,
++    #[serde(default)]
++    pub gain: Option<String>,
+     pub strength: Strength,
+     /// Whether the strength goes into the samples made, each made that
+     /// share of itself and played at the driver's full magnitude, on
+@@ -553,7 +594,7 @@ impl DeviceConfig {
+         }
+         if let Some(haptics) = &cfg.haptics {
+             let file = &haptics.resonance;
+-            ensure!(Path::new(file).is_absolute(), "[haptics] resonance: {file} is not an absolute path");
++            ensure!(Path::new(file).has_root(), "[haptics] resonance: {file} is not an absolute path");
+             let Strength { lightest, strongest } = haptics.strength;
+             ensure!(
+                 0.0 < lightest && lightest < strongest && strongest <= 1.0,
+@@ -576,7 +617,7 @@ impl DeviceConfig {
+             for file in &owners.paths {
+                 let path = Path::new(file);
+                 let plain = path.components().all(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Normal(_)));
+-                ensure!(path.is_absolute() && plain && path.file_name().is_some(), "[[owners]] paths: {file} is not an absolute path to a file");
++                ensure!(path.has_root() && plain && path.file_name().is_some(), "[[owners]] paths: {file} is not an absolute path to a file");
+             }
+         }
+         if let Some(stock) = &cfg.stock {
+@@ -609,7 +650,7 @@ impl DeviceConfig {
+                         );
+                         ensure!(plain && !file.path.is_empty(), "[wlan] firmware: {} is not a path from the top of {partition}", file.path);
+                     }
+-                    None => ensure!(path.is_absolute(), "[wlan] firmware: {} is not an absolute path", file.path),
++                    None => ensure!(path.has_root(), "[wlan] firmware: {} is not an absolute path", file.path),
+                 }
+             }
+         }

@@ -1,9 +1,11 @@
 # 当前状态
 
 > 状态：**现行**
-> 最后更新：2026-11-19
-> 对应版本：`v0.3.1-onyx.4`
+> 最后更新：2026-12-02
+> 对应版本：`v0.5.1-onyx.1`
+> 上游基线：`kirklin/skyward` @ `43ec6da`（v0.5.1）+ 9 个补丁
 > 设备：Redmi Turbo 4 Pro（`onyx`）· 构建底包 OS4.0.2.0.XOLCNXM（Android 17）；真机系统已到 OS4.0.4.0.XOLCNXM
+> 结论：**镜像已构建、镜像结构已校验，尚未在真机刷入**
 
 ---
 
@@ -11,18 +13,20 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `v0.3.1-onyx.4`（上游 v0.3.1 + 0001–0008：库顺序、按设备版本、分区工具、Root 模块、文件管理入口） |
-| 构建日期 | 2026-11-19 |
-| 镜像 | `recovery.img` · 104,857,600 字节 |
-| 镜像 SHA-256 | `5ed7093847dd4e88eeb6c8dc369dd4bba9e209260794c76dbb552a23cc4451bd` |
-| ramdisk | 50,848,041 字节（LZ4）· 1062 个 cpio 条目 |
-| 内含 skyward | 9,021,808 字节 · `e00535ab8e94baa19ccb5a9015c196febe4c60ac4239a3bb9881ca83d5599f5f` |
-| zip（在线更新用） | 本次未打；在线更新优先取 release 里的裸 `recovery.img`，不需要 zip |
+| 版本 | `v0.5.1-onyx.1`（上游 v0.5.1 + 9 个补丁：产物解包、机型表、官方卡刷包/自定义源、安装页、UI、运行时、Root、浏览器、文档） |
+| 构建日期 | 2026-12-02 |
+| 镜像 | `skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
+| 镜像 SHA-256 | `78c4436be7d64e8726bb4e241d83e54cca2860c96ac25e024880afe92e69d637` |
+| ramdisk | 62,952,206 字节（LZ4） |
+| 内含 skyward / system-init | 本版未单独记录（与 vermeer 同源，镜像结构已校验） |
 | 原厂 recovery | `recovery-stock-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 · `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
-| 上游 | `kirklin/skyward` @ `bd34c05`（v0.3.1）+ 0001–0008 |
-| 真机 | ✅ 已刷入 onyx：`dmesg` 为 `onyx 0.3.1-onyx.4 recovery up`，qseecomd / ssgtzd / keymint / gatekeeper 在跑；新增文件管理入口 / 分区工具（A/B 合并 + 搜索）/ Root 模块页面随镜像提供，页面操作待解锁后复验 |
+| 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 0001–0010（9 个，无 0005） |
+| Root 资产 | `assets/root/`：`kptools` + `kpimg` + `sukisu-nova.apk`（12,016,450 字节），构建时打进 ramdisk |
+| 真机 | ⏳ **未刷入**。最近一次真机验证是 `v0.3.1-onyx.4`（2026-11-19，上游 `bd34c05`）；0.5.1 只做了编译与镜像结构校验 |
 
-发布资产在 [Releases](https://github.com/Remoparrot/skyward-onyx/releases)；仓库内只有源码、补丁、配置和文档。
+> 发布资产在 [Releases](https://github.com/Remoparrot/skyward-onyx/releases)；仓库内只有源码、补丁、配置和文档。
+>
+> ⚠️ 本版产物目前只在构建机的 `tmp/synctest/out/`，仓库里的 `out/` 与 `SHA256SUMS` 仍指向 0.3.1 系列，发布时要以新产物重新生成。
 
 ### 历史镜像
 
@@ -39,7 +43,8 @@
 | v0.3.0-onyx.5 | `ac9be2c5…0de2` | 删掉浏览器、下载页回归；锁屏背景模糊 + 强度滑杆 + 滑块拖动修复（浅色/深色）；5 GHz WLAN（监管域/扫描/PMF）；解密前不锁屏；同日重建：调色恢复采样原值（撤销 P3 + 饱和度 0.68 校正）；不再有色彩风格切换 |
 | v0.3.1-onyx.1 | `27fbfc1c…cf5f` | 上游同步到 v0.3.1（UI 状态机拆分、`skyward-programs` 自动发现密钥服务、自带 `skyward-omapi`）；onyx 的 WLAN / 振动 / 锁屏模糊与滑块 / 首页读数 / 下载页全部移植；补丁 6 个；同日修复 keymint 因缺 `libvndksupport.so` 启动失败（库路径加安装系统 `/system/lib64` 与 bootstrap） |
 | v0.3.1-onyx.2 | `f1b7685e…7d38` | 旧版；安装期两处修复（补丁 7）：整包刷完自动把 Skyward 写回目标槽的 recovery 分区（不再被 update_engine 留下的只读标志挡住）、写入进度只按 payload 区间计数（不再一上来就 100%）；底包仍是 OS4.0.2.0 |
-| v0.3.1-onyx.3 | `a525afa9…0376` | **当前**；`[backup] data_skipped = ["extm"]`（坑 33）修掉 data 备份必失败；版本号升到 0.3.1-onyx.3；其余与 onyx.2 相同 |
+| v0.3.1-onyx.3 | `a525afa9…0376` | `[backup] data_skipped = ["extm"]`（坑 33）修掉 data 备份必失败；版本号升到 0.3.1-onyx.3；其余与 onyx.2 相同 |
+| v0.5.1-onyx.1 | `78c4436b…d637` | **当前**；整条线迁到上游 0.5.1（`43ec6da`，补丁换 9 个）：一键 Root（SukiSU Nova + KernelPatch）、浏览器（WPE 运行时首次使用下载）、系统更新（官方源 + 自定义源）、安装页（后台刷入 / 顶部进度条 / 滚动日志）、100% 修复；**只做编译与镜像结构校验，未刷机** |
 
 > 2026-11-19 13:31 真机刷入：`fastboot flash recovery` 写入本版镜像，重启后 `/system/bin/recovery` 8,959,728 字节、sha256 `6e2c030e…6840`（与构建记录一致），`/data` 自动打开、user 0 自动解开、MTP 正常。刷后验证时误执行 `/system/bin/recovery --version`，按第 3 条坑触发黑屏重启，重启后 USB 暂未枚举，UI 未复验；详见 `sessions/2026-11-19-flash-onyx2.md`。另：该次启动的 cmdline 为 `swinfo.fingerprint=onyx:15/OS4.0.3.1.XOLCN:user`，用户确认**系统最近更新过**：设备底包现为 `OS4.0.3.1.XOLCN`，而本版镜像仍基于 `OS4.0.2.0` 原厂 recovery 构建；本次启动 `/data`、MTP、WLAN 模块加载正常，触摸 / 锁屏 / 读数未复测，服务路径与 VINTF 需按新底包复核。
 
@@ -49,7 +54,36 @@
 
 ---
 
-## 2. 已验证（真机）
+### 本版（0.5.1-onyx.1）已校验 / 未验证
+
+**已校验**（都是本机可复现的证据，不是真机结论）：
+
+| 项 | 证据 |
+| --- | --- |
+| 编译 | `cargo check` 对 `skyward-ui`、`skyward` 的 aarch64-linux 目标均通过（含测试目标）；`system-init` 另按 `+crt-static` 单独构建 |
+| 镜像结构 | `scripts/verify-image.sh` 通过；newc 条目、`assets/root/` 三件（kptools / kpimg / sukisu-nova.apk）、字体、`skyward/device.toml` 都在 |
+| 镜像哈希 | `sha256sum` 复算 = `78c4436b…d637`，大小 104,857,600 字节 |
+| 解包一致性 | 解包出的 `system/bin/recovery` / `skyward/system-init` 与编译产物逐字节一致 |
+| 补丁与锁 | 9 个补丁（0001–0010，无 0005）按顺序应用到 `43ec6da` 无冲突；`upstream.lock` 为 `commit=43ec6da version=v0.5.1` |
+| 版本号 | `devices/onyx.toml` 的 `[device] version = "0.5.1-onyx.1"`，镜像路径与「关于本机」一致 |
+
+**未验证**（全部标注「待真机验证」）：
+
+| 项 | 为什么未验证 |
+| --- | --- |
+| 真机刷入与启动 | 0.5.1 没有刷进 onyx；`/data` 解密、MTP、WLAN、触摸都要重新跑一遍 |
+| 一键 Root | boot 打补丁、原 boot 备份、superkey、`/data/app` 安装管理器都没上机；`init_boot` 的 Unsolicited 校验是 `State::Unsupported`（reason `kernel_size=0`），boot 路径要真机确认 |
+| 浏览器 | 运行时首次下载（52,805,378 字节）与 WPE 渲染、触摸坐标映射都没点过 |
+| 系统更新 | 官方卡刷包接口、`mirom.ezbox.idv.tw` 回退、自定义源三种路径都没有设备上跑过 |
+| 安装页 | 后台刷入、顶部常驻进度条、滚动日志、刷入期间禁用关机/重启只在代码层走通 |
+| CI | `.github/workflows/release.yml` 与 `sync-upstream.yml` 从未在 GitHub Actions 上端到端执行 |
+| GPU | 渲染后端在设备上的表现未测 |
+
+---
+
+## 2. 已验证（真机，历史：0.3.1 系列）
+
+> 下表是 0.3.1 系列在真机上确认过的能力，用来说明「上游哪些行为是可信的」；**0.5.1 没有重新验证**。
 
 验证环境：onyx，HyperOS `OS4.0.2.0.XOLCNXM`，bootloader 已解锁，刷入方式 `fastboot flash recovery`。
 
@@ -103,7 +137,9 @@
 
 ---
 
-## 3. 未验证 / 已知限制
+## 3. 未验证 / 已知限制（0.3.1 系列，历史）
+
+> 下面是 0.3.1 系列留下的未验证项与限制；0.5.1 的见上面「本版（0.5.1-onyx.1）已校验 / 未验证」。
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
@@ -128,7 +164,17 @@
 
 ## 4. 当前阻塞 / 下一步
 
-> **v0.3.1-onyx.4 已发布（2026-11-19）**：tag `v0.3.1-onyx.4` → `e182a4e`，release id `451399594`，资产 `recovery.img`（104,857,600 字节，sha256 `5ed70938…`）、`recovery-stock-OS4.0.2.0.XOLCNXM.img`（`ce538507…`）、`SHA256SUMS`。页面操作待解锁后复验。
+> **0.5.1-onyx.1 尚未发布**（2026-12-02）：镜像 `out/skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img`，sha256 `78c4436b…d637`，构建产物目前在构建机的 `tmp/synctest/out/`。没有 tag、没有 release、`SHA256SUMS` 未更新。
+
+0. **先刷一次再谈发布**：`fastboot flash recovery` 刷入 → 启动到解密页 → 确认 `dmesg` 版本为 `onyx 0.5.1-onyx.1`、`/data` 解密、MTP / WLAN / 触摸正常；镜像坏掉时用 `recovery-stock-OS4.0.2.0.XOLCNXM.img` 回滚。
+1. **一键 Root 真机验证**：安装页 →「Root」→ 刷入一键 Root；确认 boot 已打补丁、`/data/skyward/root` 有原 boot 与 report、superkey 只在首次生成、SukiSU Nova 出现在 `/data/app`。`init_boot` 目前是 `State::Unsupported`，boot 路径是唯一可验证路径，别在主力机上第一次试。
+2. **浏览器**：首次进入「浏览器」页观察运行时下载（52,805,378 字节，`runtime-v1.5.6`）、解包与 WPE 渲染；确认沙箱 uid 99090 与触摸坐标（`/3` 映射）。
+3. **系统更新**：分别测官方卡刷包（默认）、`mirom.ezbox.idv.tw` 回退、自定义源（`/data/skyward/update-source.txt`、`/cache/skyward/update-source.txt`）三条路径；注意下载完会直接进安装。
+4. **安装页**：整包刷入时退出页面看后台是否继续、顶部进度条能否点回、日志是否优先出 `update_engine`；确认 Verifying / Finishing 阶段不再显示 100%，100% 只在结束时出现。
+5. **CI**：在本机没有 Actions 执行记录的前提下，release.yml / sync-upstream.yml 只能算「写好了」；第一次真跑时重点看 `tag_exists`、`PUBLISH` 与 Release 资产是否三个都齐。
+6. **发布**：真机通过后重生成 `SHA256SUMS`（新镜像 + 原厂 recovery）、写 release notes、打 `v0.5.1-onyx.1` tag；发布前把 `out/` 里的产物换成本次构建，别把 0.3.1 的旧文件发出去。
+
+### 0.3.1 时代的遗留（保留备查）
 
 
 0. **`/data/extm` 修复已随 `v0.3.1-onyx.3` 发出**（2026-11-19 晚）：`devices/onyx.toml` 的 `[backup] data_skipped = ["extm"]` 解决 data 备份必失败（坑 33），真机刷入本版并核对版本 / 配置 / 二进制哈希；备份复跑按用户要求中止。剩余：恢复（restore）流程、系统分区 / 启动分区 / EFS 备份、U 盘目标未验证。详见 `sessions/2026-11-19-backup-extm.md`。
@@ -158,19 +204,20 @@
 
 ---
 
-## 6. 发布检查单
+## 6. 发布检查单（0.5.1-onyx.1）
 
 - [x] 镜像大小 104,857,600
-- [x] 头部 v4 / kernel 0 / ramdisk 50,811,639
-- [x] `system/bin/recovery`、`skyward/system-init`、`skyward/device.toml`、`skyward/wpa-aidl-shim.so` 存在
-- [x] 镜像内二进制与编译产物 sha256 一致
+- [x] 镜像 SHA-256 与构建记录一致（`78c4436b…d637`）
+- [x] ramdisk 62,952,206 字节；解包后 `system/bin/recovery`、`skyward/system-init`、`skyward/device.toml`、`skyward/kptools`、`skyward/kpimg`、`skyward/sukisu-nova.apk` 都在
+- [x] `assets/root/` 三件与 `[root]` 配置里的长度 / 哈希一致（`sukisu-nova.apk` 12,016,450 字节 · `1202adb8…ac85`）
 - [x] 原厂 recovery 的 sha256 与配置 `[stock] recovery` 一致（`ce538507…`）
-- [x] 真机：`/data` 自动打开 / user 0 CE / WLAN 自动连接（5 GHz）/ 首页读数 / 锁屏（本版未复测触摸与振动）
-- [x] `SHA256SUMS` 已更新
-- [x] `docs/07-changelog.md` 顶部已记录
+- [x] 9 个补丁可顺序应用到 `43ec6da`，`upstream.lock` 与之对应
+- [x] `docs/07-changelog.md` 顶部已记录本版
 - [x] README 版本 / 哈希表已更新
-- [x] user 0 CE 在 OS4 上用 `skyward data --credential` 验证
-- [x] 锁屏背景模糊（浅色/深色）与滑块拖动（浅色/深色）
-- [x] 设置/搜索中的「色彩风格」已删除；调色为 `LIGHT`/`DARK` 采样原值（无 P3 / 饱和度校正）
-- [ ] 锁屏滑动 / 双击亮屏（锁屏滑动已注入验证；双击未点）
+- [ ] 真机刷入：`/data` 自动打开 / user 0 CE / WLAN / 触摸 / MTP（0.5.1 **未做**）
+- [ ] 一键 Root 真机验证（boot 打补丁、原 boot 备份、`/data/app` 安装）
+- [ ] 浏览器运行时下载与渲染
+- [ ] 系统更新三条路径（官方 / 回退索引 / 自定义源）
+- [ ] `SHA256SUMS` 已按新产物重生成（当前仍是 0.3.1）
+- [ ] `v0.5.1-onyx.1` tag 与 release（未发）
 - [ ] AVB 2.0（明确不测试）

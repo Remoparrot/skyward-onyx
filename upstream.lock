@@ -1,0 +1,4 @@
+# 上游快照。scripts/bootstrap.sh 与 CI 都读这里，改线只需改这两个值。
+repo=https://github.com/kirklin/skyward.git
+commit=43ec6da
+version=v0.5.1

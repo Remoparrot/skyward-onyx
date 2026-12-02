@@ -1,0 +1,2415 @@
+diff --git a/crates/skyward-pack/src/main.rs b/crates/skyward-pack/src/main.rs
+index a4b9a90..2fe45be 100644
+--- a/crates/skyward-pack/src/main.rs
++++ b/crates/skyward-pack/src/main.rs
+@@ -7,6 +7,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
+ use std::path::{Path, PathBuf};
+ 
+ mod avb;
++#[cfg(feature = "described")]
+ mod described;
+ 
+ use skyward_bootimg::{BootImage, Ramdisk};
+@@ -68,6 +69,10 @@ enum Cmd {
+         /// The monospaced typeface's licence, which goes with it.
+         #[arg(long)]
+         mono_license: PathBuf,
++        /// A file to add, as RAMDISK_PATH=HOST_PATH, where the ramdisk path
++        /// starts at the recovery's root as its entries are named.
++        #[arg(long = "extra", value_name = "RAMDISK_PATH=HOST_PATH")]
++        extra: Vec<String>,
+         #[arg(long)]
+         out: PathBuf,
+     },
+@@ -92,6 +97,7 @@ enum Cmd {
+     /// under `out` as the partition and then the path in it. Only the
+     /// parts of the package that hold these files are downloaded, each
+     /// checked against the package's own sum of it.
++    #[cfg(feature = "described")]
+     Described {
+         /// The device configuration, devices/<codename>.toml.
+         #[arg(long)]
+@@ -125,7 +131,7 @@ fn main() -> Result<()> {
+             img.kernel = BootImage::read(&kernel)?.kernel;
+             write(&out, &img, &img.to_bytes()?)
+         }
+-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
++        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, extra, out } => {
+             let size = partition_size(&stock)?;
+             let mut img = BootImage::read(&stock)?;
+             let mut rd = Ramdisk::decode(&img.ramdisk)?;
+@@ -149,6 +155,13 @@ fn main() -> Result<()> {
+             rd.add(paths::FONT, 0o644, read(&font)?)?;
+             rd.add(paths::MONO, 0o644, read(&mono)?)?;
+             rd.add(paths::MONO_LICENSE, 0o644, read(&mono_license)?)?;
++            for file in &extra {
++                let (dest, host) = file
++                    .split_once('=')
++                    .with_context(|| format!("{file} is not RAMDISK_PATH=HOST_PATH"))?;
++                ensure!(dest.starts_with("skyward/") && !dest.contains(".."), "{dest} is not a path in the recovery's own folder");
++                rd.add(dest, 0o644, std::fs::read(host).with_context(|| format!("read {host}"))?)?;
++            }
+             // A stock ramdisk may run logd without any scheduling profiles,
+             // and logd stops as soon as it cannot find the one it asks for.
+             if rd.find(paths::TASK_PROFILES).is_none() {
+@@ -180,6 +193,7 @@ fn main() -> Result<()> {
+                 None => Ok(()),
+             }
+         }
++        #[cfg(feature = "described")]
+         Cmd::Described { config, partitions, out } => {
+             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
+             let partitions = if partitions.is_empty() { skyward_programs::phone::PARTITIONS.map(str::to_string).to_vec() } else { partitions };
+diff --git a/crates/skyward-preview/src/main.rs b/crates/skyward-preview/src/main.rs
+index d086e34..1111f06 100644
+--- a/crates/skyward-preview/src/main.rs
++++ b/crates/skyward-preview/src/main.rs
+@@ -855,19 +855,19 @@ fn main() -> Result<()> {
+             skyward_online(app);
+             app.skyward_checked(Ok(skyward_newest()));
+             let stage = Some(SkywardStage::Download(Progress::Downloading { done: 17_104_000, total: 43_145_196 }));
+-            app.state.skyward_job = Some(SkywardJob { stage, rate: 3_260_000, outcome: None, stopping: false });
++            app.state.skyward_job = Some(SkywardJob { stage, rate: 3_260_000, outcome: None, stopping: false, local: false });
+         }),
+         ("193-skyward-update-light-writing", Screen::SkywardUpdate, false, &|app| {
+             skyward_online(app);
+             app.skyward_checked(Ok(skyward_newest()));
+             let stage = Some(SkywardStage::Write { done: 140_000_000, total: 419_430_400 });
+-            app.state.skyward_job = Some(SkywardJob { stage, rate: 0, outcome: None, stopping: false });
++            app.state.skyward_job = Some(SkywardJob { stage, rate: 0, outcome: None, stopping: false, local: false });
+         }),
+         ("194-skyward-update-light-updated", Screen::SkywardUpdate, false, &|app| {
+             skyward_online(app);
+             app.skyward_checked(Ok(skyward_newest()));
+             let outcome = Some(SkywardEnd::Updated(vec![Slot::A, Slot::B]));
+-            app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, outcome, stopping: false });
++            app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, outcome, stopping: false, local: false });
+         }),
+         ("195-skyward-update-dark-latest", Screen::SkywardUpdate, true, &|app| {
+             skyward_online(app);
+@@ -878,7 +878,7 @@ fn main() -> Result<()> {
+             app.skyward_checked(Ok(skyward_newest()));
+             let why = "/dev/block/by-name/recovery_a reads back different from what was written";
+             let outcome = Some(SkywardEnd::WriteFailed(vec![Slot::A], why.into()));
+-            app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, outcome, stopping: false });
++            app.state.skyward_job = Some(SkywardJob { stage: None, rate: 0, outcome, stopping: false, local: false });
+         }),
+         ("197-skyward-update-light-unanswered", Screen::SkywardUpdate, false, &|app| {
+             skyward_online(app);
+@@ -1535,6 +1535,7 @@ fn skyward_newest() -> Newest {
+             link: "https://github.com/kirklin/skyward/releases/download/v0.1.4/skyward-v0.1.4-nezha-OS4.0.4.0.XPACNXM.zip".into(),
+             size: 43_145_196,
+             sha256: "9f6165079529418d8f6635beddfdd9abf9a70c89d69eb467a9922b0db69bfaf1".into(),
++            raw: false,
+         }),
+     }
+ }
+@@ -1570,7 +1571,7 @@ fn whole_page(app: &mut App, f: &Fonts, info: &DeviceInfo) -> Canvas {
+         fold.draw(&mut c, &t, &widgets::search_words(&t, f, fold.bar, fold.hint), 0.0);
+     }
+     if let Some(rows) = &frame.rows {
+-        let cx = Ctx { t: &t, f, info, state: &state, term: None, band: None };
++        let cx = Ctx { t: &t, f, info, state: &state, term: None, band: None, backdrop: None };
+         for k in 0..rows.count() {
+             let mut row = Canvas::new(c.w, (rows.edges[k + 1] - rows.edges[k]) as u32);
+             pages::row(screen, &cx, k, &mut row);
+diff --git a/crates/skyward/src/haptics.rs b/crates/skyward/src/haptics.rs
+index 43e241f..ffc8b2e 100644
+--- a/crates/skyward/src/haptics.rs
++++ b/crates/skyward/src/haptics.rs
+@@ -1,267 +1,335 @@
+-use crate::waveform::{made, scaled, share, ticks, RATE, TICKS_RATE};
+-use anyhow::{anyhow, ensure, Context, Result};
+-use evdev::raw_stream::RawDevice;
+-use skyward_config::Strength;
+-use std::fs::{self, File, OpenOptions};
+-use std::io::{self, Write};
+-use std::os::fd::AsRawFd;
+-use std::path::PathBuf;
+-use std::sync::{Arc, Mutex};
+-use std::time::{Duration, Instant};
+-
+-// linux/input-event-codes.h
+-const EV_FF: u16 = 0x15;
+-const FF_PERIODIC: u16 = 0x51;
+-const FF_CUSTOM: u16 = 0x5d;
+-
+-/// The ticks play at this share of the drive the driver gives samples at in
+-/// full, whatever the slider says: the 17 Ultra's own system plays them at
+-/// 3527 mV of the 8500 mV its device tree gives.
+-const TICKS_STRENGTH: f32 = 0.415;
+-/// How long the ticks stay loaded once their samples have run out, as the
+-/// phone's own system leaves them: the motor comes to rest on its own
+-/// before taking them away brakes it.
+-const TICKS_REST: Duration = Duration::from_millis(40);
+-
+-/// The vibration motor, played through the kernel's force-feedback
+-/// events. The driver fills its queue with a made click's samples as the
+-/// click is loaded, refilling it for no second play, and keeps the click
+-/// playing after its samples have run out, even when told to stop, until
+-/// the click is taken away. So each click is loaded as it is played, at the
+-/// strength the slider gives, and taken away once it has played out.
+-pub struct Haptics {
+-    dev: File,
+-    click: Click,
+-    ticks: Click,
+-    strength: Strength,
+-    /// Whether the driver is given the strength in the samples it plays.
+-    scale_samples: bool,
+-    /// The click playing, by its slot and its count, until it is taken
+-    /// away; a click taken away early by the next is not taken away again.
+-    playing: Arc<Mutex<Option<(i16, u64)>>>,
+-    clicks: u64,
+-}
+-
+-/// What a click is.
+-enum Click {
+-    /// A waveform the driver keeps, by its number. The driver says how long
+-    /// it plays as it loads it.
+-    Kept(i16),
+-    /// Samples made at the motor's resonant frequency, which the driver
+-    /// plays as they are, at `rate` a second.
+-    Samples { data: Vec<i8>, rate: u32 },
+-}
+-
+-impl Haptics {
+-    /// The force-feedback device and the configured click. Loading a click
+-    /// fills the driver's queue with what it plays, so the click is loaded
+-    /// only as it is played.
+-    pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
+-        let (path, dev) = motor()?;
+-        let hz = resonance(&cfg.resonance)?;
+-        let click = match cfg.click {
+-            Some(id) => {
+-                eprintln!("haptics {}: clicks with waveform {id}, ticks made for a motor swinging at {hz} Hz", path.display());
+-                Click::Kept(id)
+-            }
+-            None => {
+-                eprintln!("haptics {}: clicks and ticks made for a motor swinging at {hz} Hz", path.display());
+-                Click::Samples { data: made(hz), rate: RATE }
+-            }
+-        };
+-        let ticks = Click::Samples { data: ticks(hz), rate: TICKS_RATE };
+-        Ok(Haptics { dev, click, ticks, strength: cfg.strength, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 })
+-    }
+-
+-    /// One short click at the strength the slider's `position` gives, after
+-    /// taking away one still playing. Gives how long it plays.
+-    pub fn click(&mut self, position: f32) -> Result<Duration> {
+-        self.start(false, share(&self.strength, position))
+-    }
+-
+-    /// The ticks of the screen going off, as strong as the phone's own
+-    /// system plays them whatever the slider says. Gives how long they play.
+-    pub fn ticks(&mut self) -> Result<Duration> {
+-        self.start(true, TICKS_STRENGTH)
+-    }
+-
+-    /// Play the ticks, or else the click, at `share` of its full strength,
+-    /// after taking away what still plays.
+-    fn start(&mut self, ticks: bool, share: f32) -> Result<Duration> {
+-        let mut playing = self.playing.lock().expect("no thread panics while it holds the click playing");
+-        if let Some((slot, _)) = playing.take() {
+-            erase(&self.dev, slot).context("take away the click still playing")?;
+-        }
+-        let effect = if ticks { &self.ticks } else { &self.click };
+-        let loaded = upload(&self.dev, effect, share, self.scale_samples).context("load the click")?;
+-        play(&mut self.dev, loaded.slot).context("play the click")?;
+-        self.clicks += 1;
+-        let this = (loaded.slot, self.clicks);
+-        *playing = Some(this);
+-        drop(playing);
+-        let dev = self.dev.try_clone().context("share the motor")?;
+-        let length = loaded.length + if ticks { TICKS_REST } else { Duration::ZERO };
+-        // Timed from now: a thread may wait a while before it first runs.
+-        let until = Instant::now() + length;
+-        let playing = self.playing.clone();
+-        std::thread::spawn(move || {
+-            std::thread::sleep(until.saturating_duration_since(Instant::now()));
+-            let mut playing = playing.lock().expect("no thread panics while it holds the click playing");
+-            if *playing == Some(this) {
+-                *playing = None;
+-                if let Err(e) = erase(&dev, this.0) {
+-                    eprintln!("take away the click: {e}");
+-                }
+-            }
+-        });
+-        Ok(length)
+-    }
+-}
+-
+-/// Play the configured click once at the slider's `position`, or else the
+-/// ticks of the screen going off, saying how strongly and for how long, for
+-/// trying out a motor.
+-pub fn probe(cfg: &skyward_config::Haptics, position: f32, ticks: bool) -> Result<()> {
+-    let mut haptics = Haptics::open(cfg)?;
+-    let (what, strength, length) = if ticks {
+-        ("ticks", TICKS_STRENGTH, haptics.ticks()?)
+-    } else {
+-        ("click", share(&cfg.strength, position), haptics.click(position)?)
+-    };
+-    // Once it has played out, what played goes with the device as the
+-    // command ends.
+-    std::thread::sleep(length);
+-    println!("played the {what} at {strength:.3} of the full strength, {} ms long", length.as_millis());
+-    Ok(())
+-}
+-
+-/// The first input device under /dev/input that takes periodic
+-/// force-feedback effects, opened for writing.
+-fn motor() -> Result<(PathBuf, File)> {
+-    for (path, dev) in evdev::raw_stream::enumerate() {
+-        if takes_periodic(&dev) {
+-            let file = OpenOptions::new().read(true).write(true).open(&path).with_context(|| format!("open {}", path.display()))?;
+-            return Ok((path, file));
+-        }
+-    }
+-    Err(anyhow!("no input device takes force-feedback effects"))
+-}
+-
+-fn takes_periodic(dev: &RawDevice) -> bool {
+-    dev.supported_ff().is_some_and(|ff| ff.contains(evdev::FFEffectCode::FF_PERIODIC))
+-}
+-
+-/// The motor's resonant frequency in hertz, from the file the driver says
+-/// it in, in tenths of a hertz.
+-fn resonance(file: &str) -> Result<f32> {
+-    let text = fs::read_to_string(file).with_context(|| format!("read {file}"))?;
+-    let tenths: u32 = text.split_whitespace().next().and_then(|n| n.parse().ok()).with_context(|| format!("{file} holds {text:?}"))?;
+-    ensure!(tenths > 0, "{file} says the motor swings at 0 Hz");
+-    Ok(tenths as f32 / 10.0)
+-}
+-
+-/// A click as the driver loaded it: the slot the kernel keeps it in, and
+-/// how long it plays.
+-struct Loaded {
+-    slot: i16,
+-    length: Duration,
+-}
+-
+-/// Samples handed to the driver to play as they are, as its
+-/// `custom_fifo_data` lays them out.
+-#[repr(C)]
+-struct Samples {
+-    /// Unused by the driver.
+-    index: u32,
+-    length: u32,
+-    rate: u32,
+-    data: *const i8,
+-}
+-
+-/// Load `click` at `share` of its full strength as a custom periodic
+-/// effect in a slot of its own. The driver drives the motor at the click's
+-/// highest voltage times the magnitude; where it is given the strength in
+-/// the samples it plays, `scale_samples`, they are made that share of
+-/// themselves and the magnitude is the full one.
+-fn upload(dev: &File, click: &Click, share: f32, scale_samples: bool) -> Result<Loaded> {
+-    let share = share.clamp(0.0, 1.0);
+-    // Kept until the driver has copied what the effect points to.
+-    let lighter = match click {
+-        Click::Samples { data, .. } if scale_samples => Some(scaled(data, share)),
+-        _ => None,
+-    };
+-    // The driver tells the two kinds apart by the length in bytes of what
+-    // the effect points to, and loads nothing for any other length, though
+-    // the upload still succeeds. For a waveform it keeps it reads the
+-    // waveform's number from the first of three values and writes how long
+-    // it plays into the other two, in whole seconds and then milliseconds.
+-    let mut kept: [i16; 3] = [0; 3];
+-    let mut samples = Samples { index: 0, length: 0, rate: RATE, data: std::ptr::null() };
+-    let (len, data) = match click {
+-        Click::Kept(id) => {
+-            kept[0] = *id;
+-            (std::mem::size_of_val(&kept), kept.as_mut_ptr())
+-        }
+-        Click::Samples { data, rate } => {
+-            samples.length = u32::try_from(data.len())?;
+-            samples.rate = *rate;
+-            samples.data = lighter.as_deref().unwrap_or(data).as_ptr();
+-            (std::mem::size_of::<Samples>(), (&mut samples as *mut Samples).cast::<i16>())
+-        }
+-    };
+-    let periodic = libc::ff_periodic_effect {
+-        waveform: FF_CUSTOM,
+-        period: 0,
+-        magnitude: if lighter.is_some() { i16::MAX } else { (share * f32::from(i16::MAX)).round() as i16 },
+-        offset: 0,
+-        phase: 0,
+-        envelope: libc::ff_envelope { attack_length: 0, attack_level: 0, fade_length: 0, fade_level: 0 },
+-        custom_len: len as u32,
+-        custom_data: data,
+-    };
+-    let mut effect = libc::ff_effect {
+-        type_: FF_PERIODIC,
+-        id: -1,
+-        direction: 0,
+-        trigger: libc::ff_trigger { button: 0, interval: 0 },
+-        replay: libc::ff_replay { length: 0, delay: 0 },
+-        u: [0; 4],
+-    };
+-    // The union holds the periodic effect; it is exactly as large.
+-    const _: () = assert!(std::mem::size_of::<libc::ff_periodic_effect>() == std::mem::size_of::<[u64; 4]>());
+-    effect.u = unsafe { std::mem::transmute::<libc::ff_periodic_effect, [u64; 4]>(periodic) };
+-    // EVIOCSFF: _IOW('E', 0x80, struct ff_effect)
+-    let size = std::mem::size_of::<libc::ff_effect>() as u32;
+-    let request = (1u32 << 30) | (size << 16) | (u32::from(b'E') << 8) | 0x80;
+-    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, &mut effect) } < 0 {
+-        return Err(io::Error::last_os_error().into());
+-    }
+-    let length = match click {
+-        Click::Kept(id) => {
+-            let [_, seconds, millis] = kept;
+-            let length = Duration::from_secs(u64::try_from(seconds)?) + Duration::from_millis(u64::try_from(millis)?);
+-            ensure!(!length.is_zero(), "the driver loaded waveform {id} without saying how long it plays");
+-            length
+-        }
+-        // The queue is full before the samples start playing.
+-        Click::Samples { data, rate } => Duration::from_secs_f64(data.len() as f64 / f64::from(*rate)),
+-    };
+-    Ok(Loaded { slot: effect.id, length })
+-}
+-
+-/// Start the loaded effect in slot `id`.
+-fn play(dev: &mut File, id: i16) -> io::Result<()> {
+-    let event = libc::input_event { time: libc::timeval { tv_sec: 0, tv_usec: 0 }, type_: EV_FF, code: id as u16, value: 1 };
+-    let bytes = unsafe { std::slice::from_raw_parts((&event as *const libc::input_event).cast::<u8>(), std::mem::size_of::<libc::input_event>()) };
+-    dev.write_all(bytes)
+-}
+-
+-/// Take the effect in slot `id` away, which stops it for good.
+-fn erase(dev: &File, id: i16) -> io::Result<()> {
+-    // EVIOCRMFF: _IOW('E', 0x81, int)
+-    let request = (1u32 << 30) | ((std::mem::size_of::<libc::c_int>() as u32) << 16) | (u32::from(b'E') << 8) | 0x81;
+-    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, libc::c_int::from(id)) } < 0 {
+-        return Err(io::Error::last_os_error());
+-    }
+-    Ok(())
+-}
++use crate::waveform::{made, scaled, share, ticks, RATE, TICKS_RATE};
++use anyhow::{anyhow, ensure, Context, Result};
++use evdev::raw_stream::RawDevice;
++use skyward_config::Strength;
++use std::fs::{self, File, OpenOptions};
++use std::io::{self, Write};
++use std::os::fd::AsRawFd;
++use std::path::PathBuf;
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
++
++// linux/input-event-codes.h
++const EV_FF: u16 = 0x15;
++const FF_PERIODIC: u16 = 0x51;
++const FF_CUSTOM: u16 = 0x5d;
++
++/// The ticks play at this share of the drive the driver gives samples at in
++/// full, whatever the slider says: the 17 Ultra's own system plays them at
++/// 3527 mV of the 8500 mV its device tree gives.
++const TICKS_STRENGTH: f32 = 0.415;
++/// How long the ticks stay loaded once their samples have run out, as the
++/// phone's own system leaves them: the motor comes to rest on its own
++/// before taking them away brakes it.
++const TICKS_REST: Duration = Duration::from_millis(40);
++
++/// The vibration motor, played through the kernel's force-feedback
++/// events. The driver fills its queue with a made click's samples as the
++/// click is loaded, refilling it for no second play, and keeps the click
++/// playing after its samples have run out, even when told to stop, until
++/// the click is taken away. So each click is loaded as it is played, at the
++/// strength the slider gives, and taken away once it has played out.
++pub struct Haptics {
++    backend: Backend,
++    strength: Strength,
++}
++
++enum Backend {
++    /// The kernel's force-feedback events, for a driver that plays the
++    /// samples it is handed.
++    Ff(Ff),
++    /// The driver's own switch, for a motor whose force-feedback interface
++    /// takes a waveform format of its own, as the Awinic AW8697 does.
++    Sysfs(Sysfs),
++}
++
++struct Ff {
++    dev: File,
++    click: Click,
++    ticks: Click,
++    /// Whether the driver is given the strength in the samples it plays.
++    scale_samples: bool,
++    /// The click playing, by its slot and its count, until it is taken
++    /// away; a click taken away early by the next is not taken away again.
++    playing: Arc<Mutex<Option<(i16, u64)>>>,
++    clicks: u64,
++}
++
++/// The driver's own switch, and the files that set what it plays.
++struct Sysfs {
++    activate: PathBuf,
++    duration: PathBuf,
++    effect: PathBuf,
++    gain: PathBuf,
++}
++
++/// What a click is.
++enum Click {
++    /// A waveform the driver keeps, by its number. The driver says how long
++    /// it plays as it loads it.
++    Kept(i16),
++    /// Samples made at the motor's resonant frequency, which the driver
++    /// plays as they are, at `rate` a second.
++    Samples { data: Vec<i8>, rate: u32 },
++}
++
++impl Haptics {
++    /// The motor and the configured click. Loading a click fills the
++    /// driver's queue with what it plays, so the click is loaded only as it
++    /// is played. A motor the driver plays through its own switch is set up
++    /// from the files the configuration names instead.
++    pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
++        if let Some(activate) = &cfg.activate {
++            let sysfs = Sysfs::open(activate, cfg)?;
++            eprintln!("haptics {}: the driver's own switch", activate);
++            return Ok(Haptics { backend: Backend::Sysfs(sysfs), strength: cfg.strength });
++        }
++        let (path, dev) = motor()?;
++        let hz = resonance(&cfg.resonance)?;
++        let click = match cfg.click {
++            Some(id) => {
++                eprintln!("haptics {}: clicks with waveform {id}, ticks made for a motor swinging at {hz} Hz", path.display());
++                Click::Kept(id)
++            }
++            None => {
++                eprintln!("haptics {}: clicks and ticks made for a motor swinging at {hz} Hz", path.display());
++                Click::Samples { data: made(hz), rate: RATE }
++            }
++        };
++        let ticks = Click::Samples { data: ticks(hz), rate: TICKS_RATE };
++        let strength = cfg.strength;
++        Ok(Haptics {
++            backend: Backend::Ff(Ff { dev, click, ticks, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 }),
++            strength,
++        })
++    }
++
++    /// One short click at the strength the slider's `position` gives, after
++    /// taking away one still playing. Gives how long it plays.
++    pub fn click(&mut self, position: f32) -> Result<Duration> {
++        match &mut self.backend {
++            Backend::Ff(ff) => ff.start(false, share(&self.strength, position)),
++            Backend::Sysfs(sysfs) => sysfs.play(share(&self.strength, position), false),
++        }
++    }
++
++    /// The ticks of the screen going off, as strong as the phone's own
++    /// system plays them whatever the slider says. Gives how long they play.
++    pub fn ticks(&mut self) -> Result<Duration> {
++        match &mut self.backend {
++            Backend::Ff(ff) => ff.start(true, TICKS_STRENGTH),
++            Backend::Sysfs(sysfs) => sysfs.play(1.0, true),
++        }
++    }
++}
++
++impl Ff {
++    /// Play the ticks, or else the click, at `share` of its full strength,
++    /// after taking away what still plays.
++    fn start(&mut self, ticks: bool, share: f32) -> Result<Duration> {
++        let mut playing = self.playing.lock().expect("no thread panics while it holds the click playing");
++        if let Some((slot, _)) = playing.take() {
++            erase(&self.dev, slot).context("take away the click still playing")?;
++        }
++        let effect = if ticks { &self.ticks } else { &self.click };
++        let loaded = upload(&self.dev, effect, share, self.scale_samples).context("load the click")?;
++        play(&mut self.dev, loaded.slot).context("play the click")?;
++        self.clicks += 1;
++        let this = (loaded.slot, self.clicks);
++        *playing = Some(this);
++        drop(playing);
++        let dev = self.dev.try_clone().context("share the motor")?;
++        let length = loaded.length + if ticks { TICKS_REST } else { Duration::ZERO };
++        // Timed from now: a thread may wait a while before it first runs.
++        let until = Instant::now() + length;
++        let playing = self.playing.clone();
++        std::thread::spawn(move || {
++            std::thread::sleep(until.saturating_duration_since(Instant::now()));
++            let mut playing = playing.lock().expect("no thread panics while it holds the click playing");
++            if *playing == Some(this) {
++                *playing = None;
++                if let Err(e) = erase(&dev, this.0) {
++                    eprintln!("take away the click: {e}");
++                }
++            }
++        });
++        Ok(length)
++    }
++}
++
++impl Sysfs {
++    fn open(activate: &str, cfg: &skyward_config::Haptics) -> Result<Sysfs> {
++        let path = |which: &Option<String>, name: &str| -> Result<PathBuf> {
++            which.as_deref().map(PathBuf::from).with_context(|| format!("[haptics] {name} is needed with activate"))
++        };
++        Ok(Sysfs {
++            activate: PathBuf::from(activate),
++            duration: path(&cfg.duration, "duration")?,
++            effect: path(&cfg.effect, "effect")?,
++            gain: path(&cfg.gain, "gain")?,
++        })
++    }
++
++    /// Play the driver's kept waveform through its own switch, then switch
++    /// it off again: the AW8697 plays for as long as the switch is on.
++    fn play(&self, share: f32, ticks: bool) -> Result<Duration> {
++        let millis = if ticks { 10 } else { 16 };
++        let level = (share.clamp(0.0, 1.0) * 128.0).round() as u32;
++        fs::write(&self.effect, "0").with_context(|| format!("write {}", self.effect.display()))?;
++        fs::write(&self.duration, millis.to_string()).with_context(|| format!("write {}", self.duration.display()))?;
++        fs::write(&self.gain, format!("0x{level:02x}")).with_context(|| format!("write {}", self.gain.display()))?;
++        fs::write(&self.activate, "1").with_context(|| format!("write {}", self.activate.display()))?;
++        let length = Duration::from_millis(millis);
++        std::thread::sleep(length);
++        let _ = fs::write(&self.activate, "0");
++        Ok(length)
++    }
++}
++
++/// Play the configured click once at the slider's `position`, or else the
++/// ticks of the screen going off, saying how strongly and for how long, for
++/// trying out a motor.
++pub fn probe(cfg: &skyward_config::Haptics, position: f32, ticks: bool) -> Result<()> {
++    let mut haptics = Haptics::open(cfg)?;
++    let (what, strength, length) = if ticks {
++        ("ticks", TICKS_STRENGTH, haptics.ticks()?)
++    } else {
++        ("click", share(&cfg.strength, position), haptics.click(position)?)
++    };
++    // Once it has played out, what played goes with the device as the
++    // command ends.
++    std::thread::sleep(length);
++    println!("played the {what} at {strength:.3} of the full strength, {} ms long", length.as_millis());
++    Ok(())
++}
++
++/// The first input device under /dev/input that takes periodic
++/// force-feedback effects, opened for writing.
++fn motor() -> Result<(PathBuf, File)> {
++    for (path, dev) in evdev::raw_stream::enumerate() {
++        if takes_periodic(&dev) {
++            let file = OpenOptions::new().read(true).write(true).open(&path).with_context(|| format!("open {}", path.display()))?;
++            return Ok((path, file));
++        }
++    }
++    Err(anyhow!("no input device takes force-feedback effects"))
++}
++
++fn takes_periodic(dev: &RawDevice) -> bool {
++    dev.supported_ff().is_some_and(|ff| ff.contains(evdev::FFEffectCode::FF_PERIODIC))
++}
++
++/// The motor's resonant frequency in hertz, from the file the driver says
++/// it in, in tenths of a hertz.
++fn resonance(file: &str) -> Result<f32> {
++    let text = fs::read_to_string(file).with_context(|| format!("read {file}"))?;
++    let tenths: u32 = text.split_whitespace().next().and_then(|n| n.parse().ok()).with_context(|| format!("{file} holds {text:?}"))?;
++    ensure!(tenths > 0, "{file} says the motor swings at 0 Hz");
++    Ok(tenths as f32 / 10.0)
++}
++
++/// A click as the driver loaded it: the slot the kernel keeps it in, and
++/// how long it plays.
++struct Loaded {
++    slot: i16,
++    length: Duration,
++}
++
++/// Samples handed to the driver to play as they are, as its
++/// `custom_fifo_data` lays them out.
++#[repr(C)]
++struct Samples {
++    /// Unused by the driver.
++    index: u32,
++    length: u32,
++    rate: u32,
++    data: *const i8,
++}
++
++/// Load `click` at `share` of its full strength as a custom periodic
++/// effect in a slot of its own. The driver drives the motor at the click's
++/// highest voltage times the magnitude; where it is given the strength in
++/// the samples it plays, `scale_samples`, they are made that share of
++/// themselves and the magnitude is the full one.
++fn upload(dev: &File, click: &Click, share: f32, scale_samples: bool) -> Result<Loaded> {
++    let share = share.clamp(0.0, 1.0);
++    // Kept until the driver has copied what the effect points to.
++    let lighter = match click {
++        Click::Samples { data, .. } if scale_samples => Some(scaled(data, share)),
++        _ => None,
++    };
++    // The driver tells the two kinds apart by the length in bytes of what
++    // the effect points to, and loads nothing for any other length, though
++    // the upload still succeeds. For a waveform it keeps it reads the
++    // waveform's number from the first of three values and writes how long
++    // it plays into the other two, in whole seconds and then milliseconds.
++    let mut kept: [i16; 3] = [0; 3];
++    let mut samples = Samples { index: 0, length: 0, rate: RATE, data: std::ptr::null() };
++    let (len, data) = match click {
++        Click::Kept(id) => {
++            kept[0] = *id;
++            (std::mem::size_of_val(&kept), kept.as_mut_ptr())
++        }
++        Click::Samples { data, rate } => {
++            samples.length = u32::try_from(data.len())?;
++            samples.rate = *rate;
++            samples.data = lighter.as_deref().unwrap_or(data).as_ptr();
++            (std::mem::size_of::<Samples>(), (&mut samples as *mut Samples).cast::<i16>())
++        }
++    };
++    let periodic = libc::ff_periodic_effect {
++        waveform: FF_CUSTOM,
++        period: 0,
++        magnitude: if lighter.is_some() { i16::MAX } else { (share * f32::from(i16::MAX)).round() as i16 },
++        offset: 0,
++        phase: 0,
++        envelope: libc::ff_envelope { attack_length: 0, attack_level: 0, fade_length: 0, fade_level: 0 },
++        custom_len: len as u32,
++        custom_data: data,
++    };
++    let mut effect = libc::ff_effect {
++        type_: FF_PERIODIC,
++        id: -1,
++        direction: 0,
++        trigger: libc::ff_trigger { button: 0, interval: 0 },
++        replay: libc::ff_replay { length: 0, delay: 0 },
++        u: [0; 4],
++    };
++    // The union holds the periodic effect; it is exactly as large.
++    const _: () = assert!(std::mem::size_of::<libc::ff_periodic_effect>() == std::mem::size_of::<[u64; 4]>());
++    effect.u = unsafe { std::mem::transmute::<libc::ff_periodic_effect, [u64; 4]>(periodic) };
++    // EVIOCSFF: _IOW('E', 0x80, struct ff_effect)
++    let size = std::mem::size_of::<libc::ff_effect>() as u32;
++    let request = (1u32 << 30) | (size << 16) | (u32::from(b'E') << 8) | 0x80;
++    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, &mut effect) } < 0 {
++        return Err(io::Error::last_os_error().into());
++    }
++    let length = match click {
++        Click::Kept(id) => {
++            let [_, seconds, millis] = kept;
++            let length = Duration::from_secs(u64::try_from(seconds)?) + Duration::from_millis(u64::try_from(millis)?);
++            ensure!(!length.is_zero(), "the driver loaded waveform {id} without saying how long it plays");
++            length
++        }
++        // The queue is full before the samples start playing.
++        Click::Samples { data, rate } => Duration::from_secs_f64(data.len() as f64 / f64::from(*rate)),
++    };
++    Ok(Loaded { slot: effect.id, length })
++}
++
++/// Start the loaded effect in slot `id`.
++fn play(dev: &mut File, id: i16) -> io::Result<()> {
++    let event = libc::input_event { time: libc::timeval { tv_sec: 0, tv_usec: 0 }, type_: EV_FF, code: id as u16, value: 1 };
++    let bytes = unsafe { std::slice::from_raw_parts((&event as *const libc::input_event).cast::<u8>(), std::mem::size_of::<libc::input_event>()) };
++    dev.write_all(bytes)
++}
++
++/// Take the effect in slot `id` away, which stops it for good.
++fn erase(dev: &File, id: i16) -> io::Result<()> {
++    // EVIOCRMFF: _IOW('E', 0x81, int)
++    let request = (1u32 << 30) | ((std::mem::size_of::<libc::c_int>() as u32) << 16) | (u32::from(b'E') << 8) | 0x81;
++    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, libc::c_int::from(id)) } < 0 {
++        return Err(io::Error::last_os_error());
++    }
++    Ok(())
++}
+diff --git a/crates/skyward/src/main.rs b/crates/skyward/src/main.rs
+index 3415161..d8b6687 100644
+--- a/crates/skyward/src/main.rs
++++ b/crates/skyward/src/main.rs
+@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
+ #[cfg(target_os = "android")]
+ mod backup;
+ #[cfg(target_os = "android")]
++mod browser;
++#[cfg(target_os = "android")]
+ mod decrypt;
+ #[cfg(target_os = "android")]
+ mod filework;
+@@ -30,6 +32,8 @@ mod readings;
+ #[cfg(target_os = "android")]
+ mod relabel;
+ #[cfg(target_os = "android")]
++mod root;
++#[cfg(target_os = "android")]
+ mod secure;
+ #[cfg(target_os = "android")]
+ mod services;
+@@ -828,7 +832,14 @@ fn recovery() -> Result<()> {
+                 programs.extend(prepare(&cfg, booted_slot()?)?);
+             }
+             let root = Path::new("/");
+-            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), request, Screen::Home, None)
++            // A recovery started for its own pages opens the data partition
++            // first: what the phone holds is behind the screen lock, and
++            // the page that asks for it is the first thing to show.
++            let start = match request.work {
++                bcb::Work::Menu => Screen::Decrypt,
++                _ => Screen::Home,
++            };
++            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), request, start, None)
+         }
+         #[cfg(not(target_os = "android"))]
+         {
+diff --git a/crates/skyward/src/settings.rs b/crates/skyward/src/settings.rs
+index 8410434..a2d9d90 100644
+--- a/crates/skyward/src/settings.rs
++++ b/crates/skyward/src/settings.rs
+@@ -57,7 +57,17 @@ pub fn write(settings: &Settings) -> Result<()> {
+ 
+ fn write_file(settings: &Settings) -> Result<()> {
+     fs::create_dir_all(FOLDER).with_context(|| format!("make {FOLDER}"))?;
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::PermissionsExt;
++        fs::set_permissions(FOLDER, fs::Permissions::from_mode(0o700)).with_context(|| format!("keep {FOLDER} to root"))?;
++    }
+     let mut file = File::create(WRITING).with_context(|| format!("make {WRITING}"))?;
++    #[cfg(unix)]
++    {
++        use std::os::unix::fs::PermissionsExt;
++        file.set_permissions(fs::Permissions::from_mode(0o600)).with_context(|| format!("keep {WRITING} to root"))?;
++    }
+     file.write_all(settings.text().as_bytes()).with_context(|| format!("write {WRITING}"))?;
+     file.sync_all().with_context(|| format!("write {WRITING}"))?;
+     fs::rename(WRITING, FILE).with_context(|| format!("move {WRITING} over {FILE}"))?;
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+index 06374c8..fb31441 100644
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -1,4 +1,5 @@
+ use crate::backup;
++use crate::browser;
+ use crate::decrypt::{self, Decryptor};
+ use crate::filework;
+ use crate::haptics::Haptics;
+@@ -8,6 +9,7 @@ use crate::merge;
+ use crate::partwork;
+ use crate::pty;
+ use crate::readings::{Reading, Readings};
++use crate::root;
+ use crate::secure;
+ use crate::services;
+ use crate::settings;
+@@ -18,7 +20,7 @@ use crate::wlan;
+ use anyhow::{anyhow, ensure, Context, Result};
+ use skyward_block::fsck::Fixed;
+ use skyward_block::{fstab, mount, probe};
+-use skyward_config::{DeviceConfig, Service};
++use skyward_config::{DeviceConfig, Service, Update};
+ use skyward_crypto::data::{Closed, Opened};
+ use skyward_install::asked::{self, Needs};
+ use skyward_install::{Detach, Installer, Options};
+@@ -28,6 +30,7 @@ use skyward_sys::Power;
+ use skyward_files::Ownership;
+ use skyward_block::usb::{self, Drive};
+ use skyward_net::download::{self, Failure};
++use skyward_net::official::{self, FullPackage};
+ use skyward_net::http::Servers;
+ use skyward_net::release::{Installed, Release, Unanswered};
+ use skyward_net::wlan::{Power as WlanPower, Stage as Joining, Wlan};
+@@ -37,7 +40,8 @@ use skyward_systems::Who;
+ use skyward_ui::app::{
+     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
+     FileRow, FileTask, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind, PartStop, Place,
+-    RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS,
++    RenameRefused, RootEnd, RootInfo, RootMade, RootStage, RootStanding, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive,
++    UsbLink, WebFrame, WebOut, WebPage, WebStanding, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, FRAME_HEIGHT, FRAME_WIDTH,
+     INSTALL_UNFINISHED, USB_DRIVE,
+ };
+ use skyward_ui::fmt::TimeZone;
+@@ -47,9 +51,12 @@ use skyward_ui::{Canvas, Fonts, Lang, Surface};
+ use skyward_vab::{Merge, Standing};
+ use std::collections::{BTreeSet, VecDeque};
+ use std::fs;
+-use std::io::Write;
++use std::io::{Read, Seek, SeekFrom, Write};
++use std::net::{TcpListener, UdpSocket};
+ use std::os::unix::fs::MetadataExt;
+ use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::mpsc;
+ use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+ 
+@@ -68,7 +75,6 @@ const TOUCH_WAIT: Duration = Duration::from_secs(5);
+ /// How long a panel gone dark rests, ready to light again at once, before
+ /// the display turns off; the phone's own system keeps its panel dozing
+ /// about as long after the screen goes off.
+-const REST: Duration = Duration::from_secs(5);
+ 
+ /// Where logs saved to the temporary folder go, in the recovery service's
+ /// own folder, and where in internal storage the others do.
+@@ -895,7 +901,7 @@ fn show_closed(app: &mut App, closed: &[Closed]) -> Result<()> {
+             skyward_sys::kmsg(&format!("the files of user {} stay closed: {why}", c.user))?;
+         }
+     }
+-    let waiting = closed.iter().find(|c| !c.made_up).map(|c| {
++    let waiting = closed.iter().find(|c| !c.made_up && c.user == 0).map(|c| {
+         let keys = match c.lock {
+             Lock::PATTERN => Keys::Pattern,
+             Lock::PIN => Keys::Digits,
+@@ -1060,6 +1066,93 @@ fn downloaded(release: &Release) -> PathBuf {
+     Path::new(skyward_crypto::data::SDCARD).join(DOWNLOADS).join(&release.name)
+ }
+ 
++/// The runtime's reading of a slot as the root page shows it.
++fn root_info(read: root::Inspection) -> RootInfo {
++    let summary = read.summary();
++    RootInfo {
++        slot: read.slot,
++        suffix: read.suffix,
++        boot: read.boot.display().to_string(),
++        size: read.size,
++        state: match read.state {
++            root::State::Unpatched => RootStanding::Unpatched,
++            root::State::Patched => RootStanding::Patched,
++            root::State::Unsupported => RootStanding::Unsupported,
++        },
++        summary,
++        missing: read.missing.iter().map(|path| path.display().to_string()).collect(),
++        reason: read.reason,
++    }
++}
++
++/// The stage a root job is at as the root page draws it. The job's last
++/// stage runs into the outcome the page shows instead.
++fn root_stage(stage: root::RootStage) -> RootStage {
++    match stage {
++        root::RootStage::Inspecting => RootStage::Inspecting,
++        root::RootStage::BackingUp { done, total } => RootStage::BackingUp { done, total },
++        root::RootStage::MakingSuperkey => RootStage::MakingSuperkey,
++        root::RootStage::Patching => RootStage::Patching,
++        root::RootStage::Verifying => RootStage::Verifying,
++        root::RootStage::Writing { done, total } => RootStage::Writing { done, total },
++        root::RootStage::InstallingManager { done, total } => RootStage::InstallingManager { done, total },
++        root::RootStage::Recording | root::RootStage::Done => RootStage::Recording,
++    }
++}
++
++/// What a job that patched a slot left, as the page shows it. The superkey
++/// itself is never put on the page: the page shows where it is kept and a
++/// head of it to tell one key from another.
++fn root_made(outcome: root::Outcome) -> RootMade {
++    RootMade {
++        slots: outcome.slots,
++        backups: outcome.backups.iter().map(|path| path.display().to_string()).collect(),
++        superkey_head: outcome.superkey.chars().take(8).collect(),
++        superkey_path: outcome.superkey_path.display().to_string(),
++        superkey_created: outcome.superkey_created,
++        manager_sha256: outcome.manager.map(|manager| manager.sha256),
++        notes: outcome.notes,
++        reboot_required: outcome.reboot_required,
++    }
++}
++
++/// The source the user saved for the official package: internal storage's
++/// copy first, then the cache's, where the data partition is not open.
++fn read_update_source() -> Option<String> {
++    for path in ["/data/skyward/update-source.txt", "/cache/skyward/update-source.txt"] {
++        let Ok(text) = fs::read_to_string(path) else { continue };
++        let text = text.trim();
++        if !text.is_empty() {
++            return Some(text.to_string());
++        }
++    }
++    None
++}
++
++/// Save the source for the official package, or take it away when it is
++/// empty: internal storage while its data partition is open, the cache
++/// before that.
++fn save_update_source(source: &str, data_open: bool) -> Result<()> {
++    let source = source.trim();
++    let path = if data_open {
++        Path::new("/data/skyward/update-source.txt").to_path_buf()
++    } else {
++        Path::new("/cache/skyward/update-source.txt").to_path_buf()
++    };
++    if source.is_empty() {
++        for path in [Path::new("/data/skyward/update-source.txt"), Path::new("/cache/skyward/update-source.txt")] {
++            if path.exists() {
++                fs::remove_file(path).with_context(|| format!("remove {}", path.display()))?;
++            }
++        }
++        return Ok(());
++    }
++    if let Some(folder) = path.parent() {
++        fs::create_dir_all(folder).with_context(|| format!("create {}", folder.display()))?;
++    }
++    fs::write(&path, format!("{source}\n")).with_context(|| format!("write {}", path.display()))
++}
++
+ /// What internal storage holds of `release`'s full package; nothing while it
+ /// cannot be read.
+ fn have(app: &App, release: &Release) -> Have {
+@@ -1112,6 +1205,9 @@ fn job_end(end: filework::End) -> JobEnd {
+ pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, request: bcb::Request, start: Screen, dump: Option<&Path>) -> Result<()> {
+     let mut pages = Pages::open(cfg, programs, font, mono, request, start, dump)?;
+     pages.begin()?;
++    // The source the user saved for the official package, read before the
++    // first page so the update page asks where they said.
++    pages.app.state.update_source = read_update_source().unwrap_or_default();
+     // The phone sleeps while its screen is off and nothing needs it awake.
+     let sleeper = Sleeper::start()?;
+     // A uevent may be a charger or a computer attached or taken away: the
+@@ -1122,6 +1218,65 @@ pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, r
+     }
+ }
+ 
++/// The update engine's log, watched while an update is written: each look
++/// reads what the engine has added since the last, a piece at a time.
++#[derive(Default)]
++struct EngineLog {
++    /// How much of the file has been read, and so where the next read
++    /// starts.
++    offset: u64,
++    /// The start of a line the last read stopped in the middle of.
++    partial: String,
++}
++
++impl EngineLog {
++    /// Forget everything read so far: a new install starts the log afresh.
++    fn forget(&mut self, path: &Path) {
++        self.offset = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
++        self.partial.clear();
++    }
++
++    /// What the log has gained since the last look, a piece at a time, as
++    /// whole lines. A line the piece ends in the middle of waits for the
++    /// next look; a log made afresh is read from its start.
++    fn read(&mut self, path: &Path) -> Vec<String> {
++        /// How much is read at a look: several of the engine's lines.
++        const CHUNK: u64 = 64 << 10;
++        let Ok(mut file) = fs::File::open(path) else {
++            return Vec::new();
++        };
++        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
++        if len < self.offset {
++            self.offset = 0;
++            self.partial.clear();
++        }
++        if len == self.offset || file.seek(SeekFrom::Start(self.offset)).is_err() {
++            return Vec::new();
++        }
++        let mut chunk = Vec::new();
++        if Read::take(&mut file, CHUNK).read_to_end(&mut chunk).is_err() {
++            return Vec::new();
++        }
++        self.offset += chunk.len() as u64;
++        self.partial.push_str(&String::from_utf8_lossy(&chunk));
++        let mut lines = Vec::new();
++        while let Some(at) = self.partial.find('\n') {
++            let mut line: String = self.partial.drain(..=at).collect();
++            line.pop();
++            if line.ends_with('\r') {
++                line.pop();
++            }
++            lines.push(line);
++        }
++        // A line with no end in a log this long is not a line: give up on
++        // it rather than keep the whole file.
++        if self.partial.len() > 8192 {
++            self.partial.clear();
++        }
++        lines
++    }
++}
++
+ /// The pages, and all the loop that runs them holds from one turn to the
+ /// next: the panel and what is drawn on it, what the phone tells of
+ /// itself, the request from misc, and the work under way, each on a thread
+@@ -1164,8 +1319,6 @@ struct Pages<'a> {
+     /// Whether the panel's frame memory has been blacked out for an off
+     /// panel; cleared once a real frame is shown again.
+     blanked: bool,
+-    /// When the panel gone dark began to rest.
+-    rested_at: Option<Instant>,
+     /// Started for fastboot, the port goes to the phone's own fastbootd. The
+     /// page says whether it came up and how far a computer has the port;
+     /// why it did not come up goes to the kernel log and on screen.
+@@ -1188,6 +1341,9 @@ struct Pages<'a> {
+     leave: Target,
+     leave_at: Option<u64>,
+     installer: Option<Installer>,
++    /// The update engine's log, followed while an update is written so
++    /// the installing page can show it under its progress.
++    engine_log: EngineLog,
+     /// The install the system asked for, until the data partition it is in
+     /// opens, or the user whose own files hold it unlocks them.
+     pending: Option<Pending>,
+@@ -1235,6 +1391,23 @@ struct Pages<'a> {
+     /// Asking GitHub for Skyward's newest release, and updating to it.
+     skyward_checker: Option<updates::Worker>,
+     skyward_updater: Option<updates::Worker>,
++    /// A file downloading from a URL, and the page its QR code opens.
++    url_downloader: Option<UrlDownloader>,
++    url_form: Option<UrlForm>,
++    web_fetcher: Option<WebFetcher>,
++    /// The official full package downloading into internal storage.
++    official_downloader: Option<UrlDownloader>,
++    /// Asking the maker's server or page for the official package.
++    official_checker: Option<OfficialChecker>,
++    /// Patching or restoring the boot slot for KernelPatch.
++    root_worker: Option<RootWorker>,
++    /// The browser engine, once its runtime is in place and it is started.
++    browser: Option<browser::Host>,
++    /// Fetching and unpacking the browser's runtime, and starting the engine
++    /// from it, before the page can ask it for anything.
++    web_worker: Option<WebWorker>,
++    /// The page asked for the engine and is waiting for its runtime.
++    web_pending: bool,
+     /// The terminal page's shell, from when the page first asks for one.
+     shell: Option<pty::Shell>,
+     /// The USB drive plugged in, looked for each second.
+@@ -1417,7 +1590,6 @@ impl<'a> Pages<'a> {
+             read_at,
+             asked: None,
+             blanked: false,
+-            rested_at: None,
+             fastboot,
+             port_at,
+             transfer,
+@@ -1428,6 +1600,7 @@ impl<'a> Pages<'a> {
+             leave_at: None,
+             request,
+             installer: None,
++            engine_log: EngineLog::default(),
+             pending: None,
+             rescue_leaves: None,
+             eraser: None,
+@@ -1450,6 +1623,15 @@ impl<'a> Pages<'a> {
+             downloader: None,
+             skyward_checker: None,
+             skyward_updater: None,
++            url_downloader: None,
++            url_form: None,
++            web_fetcher: None,
++            official_downloader: None,
++            official_checker: None,
++            root_worker: None,
++            browser: None,
++            web_worker: None,
++            web_pending: false,
+             shell: None,
+             plugged: None,
+             seen: None,
+@@ -1573,6 +1755,27 @@ impl<'a> Pages<'a> {
+             });
+             self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
+         }
++        // The WLAN comes up as the pages do, so that an update can be looked
++        // for without a trip through the settings; the page turns it off
++        // again.
++        if let Some(w) = &self.wlan {
++            w.send(wlan::Command::On);
++            // The network joined last time is joined again as the driver comes
++            // up, before the page that lists networks is ever opened.
++            if self.app.state.wlan_auto {
++                if let Some(saved) = &self.app.state.saved_wlan {
++                    let ssid = saved.ssid_bytes();
++                    if !ssid.is_empty() {
++                        w.send(wlan::Command::Join {
++                            ssid,
++                            name: saved.name.clone(),
++                            security: saved.security,
++                            password: saved.password.clone(),
++                        });
++                    }
++                }
++            }
++        }
+         self.scanned_at = Instant::now();
+         self.app.state.update_server = cfg.update.is_some();
+         self.drive_at = Instant::now();
+@@ -1604,6 +1807,11 @@ impl<'a> Pages<'a> {
+             self.app.set_fastboot(running, link);
+             self.port_at = Instant::now();
+         }
++        // The browser page takes the engine's news before the page is drawn,
++        // so the frame that just came is the one that goes to the panel.
++        if self.app.screen() == Screen::Web {
++            self.web_poll();
++        }
+         let (lit, shown) = self.show(now)?;
+         self.wait(sleeper, uevents, now, lit, shown)?;
+         let now = monotonic_ms();
+@@ -1635,6 +1843,11 @@ impl<'a> Pages<'a> {
+         self.updates_told(now)?;
+         self.skyward_told(now)?;
+         self.decrypt_told(now)?;
++        let told = self.url_told(now);
++        self.perform(told, now)?;
++        self.root_told(now);
++        self.official_told(now);
++        self.web_told();
+         self.shell_told()?;
+         self.take_in(drive_told, now)?;
+         self.offer_storage(now)
+@@ -1753,18 +1966,11 @@ impl<'a> Pages<'a> {
+             // Lit, a panel that came on again switches to its fastest
+             // refresh.
+             self.surface.speed_up()?;
+-            self.rested_at = None;
+-        } else if self.surface.is_on() {
+-            // With the backlight off, the panel rests, and the touch
+-            // controller following it stops drawing power.
+-            self.surface.rest()?;
+-            self.rested_at = Some(Instant::now());
+-        } else if self.rested_at.is_some_and(|at| at.elapsed() >= REST) {
+-            // Rested long enough, the display goes off: the panel and the
+-            // display processor feeding it stop drawing power.
+-            self.surface.turn_off()?;
+-            self.rested_at = None;
+         }
++        // The backlight goes to 0 with the screen off, but the panel is not
++        // rested and the display not turned off: this panel comes back from
++        // either as a black screen on onyx, with the backlight and DPMS
++        // saying it is on. The next frame shown lights it with the light.
+         Ok((panel.is_some(), shown))
+     }
+ 
+@@ -1780,9 +1986,10 @@ impl<'a> Pages<'a> {
+         // gets at least a millisecond.
+         let floor = if shown { 0 } else { 1 };
+         let until_due = self.app.deadline(now).map(|d| d.saturating_sub(now) as i32);
+-        // A resting panel turns off once its rest is over.
+-        let rest_left = self.rested_at.map(|at| REST.saturating_sub(at.elapsed()).as_millis() as i32);
+-        let timeout = if ahead { 0 } else { until_due.into_iter().chain(rest_left).min().map_or(1000, |t| t.clamp(floor, 1000)) };
++        let timeout = if ahead { 0 } else { until_due.into_iter().min().map_or(1000, |t| t.clamp(floor, 1000)) };
++        // A URL download and a web page being read tell how they go over
++        // channels, not a file descriptor: the loop looks again soon.
++        let timeout = if self.url_downloader.is_some() || self.web_fetcher.is_some() { timeout.min(100) } else { timeout };
+         sleeper.allow(self.may_sleep()?);
+         let mut fds = vec![self.inputs.fd(), uevents.fd(), sleeper.fd()];
+         if let Some(i) = &self.installer {
+@@ -1924,6 +2131,18 @@ impl Pages<'_> {
+                 Told::Reboot(target) => self.rescue_leaves = Some(rescue_target(target)),
+                 _ => {}
+             }
++            // An update's engine writes its own log while it applies the
++            // package: read what it has added since the last event, so the
++            // installing page's log keeps up without reading the file whole
++            // every turn.
++            match &ev {
++                Told::Installing { .. } => self.engine_log.forget(Path::new(skyward_install::ENGINE_LOG)),
++                Told::Overwriting | Told::Progress(_) | Told::Reflashed(_) | Told::Done(_) | Told::Finished(_) => {
++                    let lines = self.engine_log.read(Path::new(skyward_install::ENGINE_LOG));
++                    self.app.install_log(lines);
++                }
++                _ => {}
++            }
+             self.app.install(ev, now);
+             if finished {
+                 self.installer = None;
+@@ -2367,6 +2586,14 @@ impl Pages<'_> {
+                 self.closed = opening.closed;
+                 show_closed(&mut self.app, &self.closed)?;
+                 follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
++                // The room left on the data partition is read only once it is
++                // mounted: the card under the phone's name shows it.
++                self.info = skyward_info::collect(self.cfg)?;
++                self.app.start_home_countdown(now);
++                if let Some((user, code)) = self.app.auto_credential() {
++                    let job = decrypt::Job::Unlock { closed: self.closed.clone(), user, credential: code.into_bytes() };
++                    self.decryptor = Some(Decryptor::start(job)?);
++                }
+             }
+             decrypt::Ended::Opened(Err(why)) => {
+                 skyward_sys::kmsg(&format!("the data partition stays closed: {why}"))?;
+@@ -2382,6 +2609,9 @@ impl Pages<'_> {
+             decrypt::Ended::Unlocked(Ok(still)) => {
+                 self.closed = still;
+                 show_closed(&mut self.app, &self.closed)?;
++                self.app.unlock_succeeded();
++                self.info = skyward_info::collect(self.cfg)?;
++                self.app.start_home_countdown(now);
+             }
+             decrypt::Ended::Unlocked(Err(why)) => {
+                 skyward_sys::kmsg(&format!("what was entered did not open the user's files: {why}"))?;
+@@ -2412,6 +2642,121 @@ impl Pages<'_> {
+         Ok(())
+     }
+ 
++    /// What the page the QR code opens sent, and how the URL download and
++    /// the web page went.
++    fn url_told(&mut self, now: u64) -> Vec<Effect> {
++        if let Some(form) = &self.url_form {
++            while let Ok(url) = form.requests.try_recv() {
++                self.app.download_url_from_phone(url, now);
++            }
++        }
++        let mut url_ended = false;
++        if let Some(d) = &self.url_downloader {
++            while let Ok(event) = d.events.try_recv() {
++                match event {
++                    UrlEvent::Progress(progress) => self.app.download_url_progress(progress, now),
++                    UrlEvent::Ended(ended) => {
++                        self.app.download_url_ended(ended, now);
++                        url_ended = true;
++                    }
++                }
++            }
++        }
++        if url_ended {
++            self.url_downloader = None;
++        }
++        // A full package the update page downloaded installs as soon as it
++        // is whole, as one picked in the file manager does.
++        let mut install = Vec::new();
++        let mut official_ended = false;
++        if let Some(d) = &self.official_downloader {
++            while let Ok(event) = d.events.try_recv() {
++                match event {
++                    UrlEvent::Progress(progress) => self.app.official_progress(progress, now),
++                    UrlEvent::Ended(ended) => {
++                        official_ended = true;
++                        match &ended {
++                            Ok(saved) => {
++                                let name = self.app.state.official.job.as_ref().map(|job| job.name.clone()).unwrap_or_default();
++                                self.app.official_ended(ended.clone(), now);
++                                if !Path::new(saved).exists() {
++                                    self.app.report(self.app.state.lang.pick([
++                                        "下载的卡刷包不见了，请重新下载",
++                                        "下載的卡刷包不見了，請重新下載",
++                                        "The downloaded package is gone; download it again",
++                                    ]), now);
++                                } else if self.installer.is_some() {
++                                    // Another install is running: the package
++                                    // is on the phone, and the download page
++                                    // installs it once that one ends.
++                                    self.app.report(self.app.state.lang.pick([
++                                        "另一个安装正在进行，稍后可在「下载」页安装这个包",
++                                        "另一個安裝正在進行，稍後可在「下載」頁安裝這個包",
++                                        "Another install is running; this package can be installed from the download page later",
++                                    ]), now);
++                                } else {
++                                    install.push(Effect::InstallFile(Place::Storage, format!("{DOWNLOADS}/{name}")));
++                                }
++                            }
++                            Err(_) => self.app.official_ended(ended, now),
++                        }
++                    }
++                }
++            }
++        }
++        if official_ended {
++            self.official_downloader = None;
++        }
++        if let Some(w) = &self.web_fetcher {
++            if let Ok(page) = w.events.try_recv() {
++                self.app.web_fetched(page);
++                self.web_fetcher = None;
++            }
++        }
++        install
++    }
++
++    /// What the root job on its thread has reached, and how it ended.
++    fn root_told(&mut self, now: u64) {
++        let Some(worker) = &self.root_worker else { return };
++        let mut ended = false;
++        while let Ok(told) = worker.events.try_recv() {
++            match told {
++                RootTold::Stage(stage) => self.app.root_stage(stage),
++                RootTold::Ended(outcome) => {
++                    self.app.set_root_outcome(outcome, now);
++                    ended = true;
++                }
++            }
++        }
++        if ended {
++            self.root_worker = None;
++            // Read the slot again: the page has to show what the job left,
++            // not what it found.
++            self.read_root();
++        }
++    }
++
++    /// Read the boot slot for the root page, telling it what was found or
++    /// why it could not be read.
++    fn read_root(&mut self) {
++        let read = root::inspect(&root::Context::system()).map(root_info).map_err(|e| format!("{e:#}"));
++        self.app.set_root_inspection(read);
++    }
++
++    /// What asking for the official package answered, where it has.
++    fn official_told(&mut self, now: u64) {
++        let Some(checker) = &self.official_checker else { return };
++        match checker.events.try_recv() {
++            Ok(found) => {
++                self.app.official_checked(found, now);
++                self.official_checker = None;
++            }
++            Err(mpsc::TryRecvError::Disconnected) => self.official_checker = None,
++            Err(mpsc::TryRecvError::Empty) => {}
++        }
++    }
++
+     /// What the terminal's shell wrote, and its end.
+     fn shell_told(&mut self) -> Result<()> {
+         let Some(sh) = &mut self.shell else { return Ok(()) };
+@@ -2495,12 +2840,142 @@ impl Pages<'_> {
+             };
+             // What the pages ask for in answer to the work done goes on
+             // after it.
+-            let mut queue = VecDeque::from(effects);
+-            while let Some(fx) = queue.pop_front() {
+-                eprintln!("effect {fx:?}");
+-                queue.extend(self.effect(fx, now)?);
++            self.perform(effects, now)?;
++        }
++        Ok(())
++    }
++
++    /// What the pages asked for in answer to work done goes on, and what
++    /// that asks for in turn after it.
++    /// Take the browser engine's news, and hand its newest frame to the
++    /// page.
++    ///
++    /// A frame is valid until the engine is polled again, so its pixels are
++    /// copied here, before the next poll: the page draws them later in the
++    /// turn.
++    fn web_poll(&mut self) {
++        let Some(host) = &mut self.browser else {
++            return;
++        };
++        let events = match host.poll() {
++            Ok(events) => events,
++            Err(e) => {
++                self.app.web_failed(format!("{e:#}"));
++                self.browser = None;
++                return;
++            }
++        };
++        let mut closed = false;
++        let mut newest = None;
++        for event in events {
++            match event {
++                // Only the newest frame of a batch is drawn: the ones before
++                // it would be replaced before the panel sees them.
++                browser::Event::Frame { sequence } => newest = Some(sequence),
++                browser::Event::Status { progress, can_back, can_forward, uri } => {
++                    self.app.web_status(progress, can_back, can_forward, uri);
++                }
++                browser::Event::Error(why) => self.app.web_error(why),
++                browser::Event::Keyboard { show, purpose } => {
++                    self.app.web_keyboard(show, purpose.min(u8::MAX as u32) as u8);
++                }
++                // The engine's own downloads land in the phone's Download
++                // folder; the page has no list of them yet, so the log is
++                // where they are seen.
++                browser::Event::Download(download) if download.stage != browser::DownloadStage::Progress => {
++                    let line = format!(
++                        "the browser's download {} is {:?} ({} of {} KiB)",
++                        download.name, download.stage, download.got_kib, download.total_kib
++                    );
++                    let _ = skyward_sys::kmsg(&line);
++                }
++                browser::Event::Download(_) => {}
++                browser::Event::Cleared(outcome) => {
++                    if let Err(why) = outcome {
++                        self.app.web_error(why);
++                    }
++                }
++                browser::Event::Closed { reason } => {
++                    closed = true;
++                    self.app.web_closed(reason);
++                }
+             }
+         }
++        if let Some(sequence) = newest {
++            let (w, h) = host.frame_size();
++            if (w, h) == (FRAME_WIDTH, FRAME_HEIGHT) {
++                let pixels = host.frame(sequence).to_vec();
++                self.app.web_frame(WebFrame { sequence, pixels });
++            }
++        }
++        if closed {
++            self.browser = None;
++        }
++    }
++
++    /// What fetching, unpacking and starting the engine has said since the
++    /// last turn.
++    fn web_told(&mut self) {
++        let Some(worker) = &mut self.web_worker else {
++            return;
++        };
++        let mut tolds = Vec::new();
++        let mut gone = false;
++        loop {
++            match worker.events.try_recv() {
++                Ok(told) => tolds.push(told),
++                Err(mpsc::TryRecvError::Empty) => break,
++                Err(mpsc::TryRecvError::Disconnected) => {
++                    gone = true;
++                    break;
++                }
++            }
++        }
++        let mut ready = None;
++        let mut failed = None;
++        for told in tolds {
++            match told {
++                WebTold::Step(step) => self.app.web_stage(web_standing(step)),
++                WebTold::Ready(host) => ready = Some(host),
++                WebTold::Failed(why) => failed = Some(why),
++            }
++        }
++        if let Some(host) = ready {
++            self.web_worker = None;
++            self.web_pending = false;
++            self.browser = Some(host);
++            self.app.web_ready();
++            let url = self.app.state.web.uri.clone();
++            self.web_send(browser::Out::Open(url));
++        } else if let Some(why) = failed {
++            self.web_worker = None;
++            self.web_pending = false;
++            self.app.web_failed(why);
++        } else if gone {
++            self.web_worker = None;
++            self.web_pending = false;
++            self.app.web_failed("the browser runtime's thread went away".into());
++        }
++    }
++
++    /// Tell the engine something, and say on the page when it could not be
++    /// told.
++    fn web_send(&mut self, out: browser::Out) {
++        let Some(host) = &mut self.browser else {
++            return;
++        };
++        if let Err(e) = host.send(out) {
++            self.app.web_error(format!("{e:#}"));
++            self.browser = None;
++        }
++    }
++
++    fn perform(&mut self, effects: Vec<Effect>, now: u64) -> Result<()> {
++        let mut queue = VecDeque::from(effects);
++        while let Some(fx) = queue.pop_front() {
++            eprintln!("effect {fx:?}");
++            queue.extend(self.effect(fx, now)?);
++        }
+         Ok(())
+     }
+ 
+@@ -2583,6 +3058,56 @@ impl Pages<'_> {
+                 }
+             }
+             Effect::InstallSystem { size } => self.installer.as_ref().context("no installer holds a system")?.install_system(size),
++            Effect::FetchWeb(url) => {
++                ensure!(self.web_fetcher.is_none(), "a web page is being read already");
++                match WebFetcher::start(url, self.servers.clone()) {
++                    Ok(w) => self.web_fetcher = Some(w),
++                    Err(e) => self.app.web_fetched(Err(format!("{e:#}"))),
++                }
++            }
++            Effect::DownloadUrl { url, name } => {
++                ensure!(self.url_downloader.is_none(), "a URL download is under way");
++                match UrlDownloader::start(url, name, self.servers.clone()) {
++                    Ok(d) => self.url_downloader = Some(d),
++                    Err(e) => self.app.download_url_ended(Err(format!("{e:#}")), now),
++                }
++            }
++            Effect::PauseDownloadUrl => {
++                if let Some(d) = &self.url_downloader {
++                    d.pause();
++                    self.app.download_url_paused(true);
++                }
++            }
++            Effect::ResumeDownloadUrl => {
++                if let Some(d) = &self.url_downloader {
++                    d.resume();
++                    self.app.download_url_paused(false);
++                }
++            }
++            Effect::StopDownloadUrl => {
++                if let Some(d) = &self.url_downloader {
++                    d.stop();
++                }
++            }
++            Effect::ReadDownloadLink => {
++                let path = Path::new(skyward_crypto::data::SDCARD).join("Download/link.txt");
++                let link = fs::read_to_string(&path).map_err(|e| format!("读取 {} 失败：{e}", path.display()));
++                self.app.download_link(link, now);
++            }
++            Effect::StartDownloadServer => {
++                if self.url_form.is_none() {
++                    match UrlForm::start() {
++                        Ok(form) => {
++                            self.app.download_server_url(Some(form.addr.clone()));
++                            self.url_form = Some(form);
++                        }
++                        Err(e) => {
++                            self.app.download_server_url(None);
++                            self.app.report(&format!("无法启动扫码页面：{e:#}"), now);
++                        }
++                    }
++                }
++            }
+             // The decrypt page shows meanwhile that the work is
+             // under way, and takes nothing more until it is done.
+             Effect::OpenData => {
+@@ -2641,13 +3166,42 @@ impl Pages<'_> {
+                 wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0 })
+             }
+             Effect::LeaveWlan => wlan_worker(&self.wlan)?.send(wlan::Command::Leave),
++            Effect::DisableAvb => {
++                // The recovery binary is avbctl by another name: the symlink
++                // install scripts run it through.
++                let mut outcome = String::new();
++                for command in ["disable-verification", "disable-verity"] {
++                    match std::process::Command::new("/system/bin/avbctl").arg(command).output() {
++                        Ok(out) => {
++                            let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
++                            let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
++                            skyward_sys::kmsg(&format!("avbctl {command}: {} {said} {why}", out.status))?;
++                            if !out.status.success() {
++                                outcome = if why.is_empty() { format!("{command}: {}", out.status) } else { format!("{command}: {why}") };
++                                break;
++                            }
++                        }
++                        Err(e) => {
++                            outcome = format!("{command}: {e}");
++                            break;
++                        }
++                    }
++                }
++                let said = if outcome.is_empty() {
++                    self.app.state.lang.pick(["已禁用 AVB 2.0", "已停用 AVB 2.0", "AVB 2.0 is disabled"]).to_string()
++                } else {
++                    format!("AVB: {outcome}")
++                };
++                self.app.report(&said, now);
++            }
+             Effect::CheckUpdate => self.check_update()?,
+             Effect::Download(release) => self.download(release, now)?,
+             Effect::StopDownload => self.downloader.as_ref().context("there is no download to stop")?.stop(),
+             Effect::CheckSkyward => {
+                 ensure!(self.skyward_checker.is_none(), "GitHub is being asked already");
+                 let probe = cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
+-                let task = updates::Task::CheckSkyward { probe, codename: cfg.device.codename.clone() };
++                let repo = cfg.update.as_ref().and_then(|u| u.skyward.clone()).unwrap_or_else(|| "kirklin/skyward".into());
++                let task = updates::Task::CheckSkyward { probe, codename: cfg.device.codename.clone(), repo };
+                 self.skyward_checker = Some(updates::Worker::start(task, self.servers.clone())?);
+             }
+             // The zip goes into the recovery's own folder, which is
+@@ -2656,11 +3210,18 @@ impl Pages<'_> {
+             Effect::UpdateSkyward(build) => {
+                 ensure!(self.skyward_updater.is_none(), "Skyward is being updated already");
+                 ensure!(self.installer.is_none(), "an installer is running already");
+-                skyward_sys::kmsg(&format!("updating Skyward to {}", build.name))?;
++                skyward_sys::kmsg(&format!("updating Skyward from {}", build.name))?;
+                 let path = Path::new(skyward_sys::RUN).join(&build.name);
+                 let task = updates::Task::UpdateSkyward { build, codename: cfg.device.codename.clone(), path };
+                 self.skyward_updater = Some(updates::Worker::start(task, self.servers.clone())?);
+             }
++            Effect::UpdateSkywardLocal { path } => {
++                ensure!(self.skyward_updater.is_none(), "Skyward is being updated already");
++                ensure!(self.installer.is_none(), "an installer is running already");
++                skyward_sys::kmsg(&format!("updating Skyward from {path}"))?;
++                let task = updates::Task::UpdateSkywardFile { path: PathBuf::from(path), codename: cfg.device.codename.clone() };
++                self.skyward_updater = Some(updates::Worker::start(task, self.servers.clone())?);
++            }
+             Effect::StopSkywardUpdate => self.skyward_updater.as_ref().context("Skyward is not being updated")?.stop(),
+             // Logs that cannot be saved are the page's to report;
+             // the recovery carries on.
+@@ -2719,6 +3280,129 @@ impl Pages<'_> {
+             }
+             Effect::EnterRecovery => self.enter_recovery()?,
+             Effect::FileTransfer(on) => self.file_transfer(on, now)?,
++            // The one-click root page reads the slot before it offers
++            // anything, and patches or restores it only when asked.
++            Effect::ReadRoot => self.read_root(),
++            Effect::EnableRoot => {
++                ensure!(self.root_worker.is_none(), "a root job is under way already");
++                let options = root::Options { which: root::Which::Current, install_manager: self.app.state.root.install_manager };
++                self.root_worker = Some(RootWorker::start(RootJob::Enable(options))?);
++            }
++            Effect::DisableRoot => {
++                ensure!(self.root_worker.is_none(), "a root job is under way already");
++                self.root_worker = Some(RootWorker::start(RootJob::Disable)?);
++            }
++            Effect::InstallRootManager => {
++                ensure!(self.root_worker.is_none(), "a root job is under way already");
++                self.root_worker = Some(RootWorker::start(RootJob::Manager)?);
++            }
++            // The maker's server and page take time to answer, and the
++            // download is a package of several gigabytes: both go on a
++            // thread of their own.
++            Effect::CheckOfficial => {
++                ensure!(self.official_checker.is_none(), "the official package is being looked for already");
++                let installed = match installed(self.cfg, &self.info) {
++                    Ok(installed) => installed,
++                    Err(e) => {
++                        self.app.report(&format!("{e:#}"), now);
++                        return Ok(Vec::new());
++                    }
++                };
++                let source = self.app.state.update_source.trim().to_string();
++                let mut update = self.cfg.update.clone();
++                if !source.is_empty() {
++                    let source = source.replace("{device}", &self.cfg.device.codename).replace("{codename}", &self.cfg.device.codename);
++                    let chosen = update.get_or_insert(Update { server: String::new(), skyward: None, fullrom: None, source: None });
++                    chosen.fullrom = None;
++                    chosen.source = Some(source);
++                }
++                self.app.official_checking();
++                self.official_checker =
++                    Some(OfficialChecker::start(self.cfg.device.clone(), installed, update, self.servers.clone())?);
++            }
++            Effect::DownloadOfficial { url, name } => {
++                ensure!(self.official_downloader.is_none(), "the official package is being downloaded already");
++                self.official_downloader = Some(UrlDownloader::start_in(url, name, DOWNLOADS, self.servers.clone())?);
++            }
++            Effect::StopOfficial => {
++                if let Some(d) = &self.official_downloader {
++                    d.stop();
++                }
++            }
++            // The browser page runs the engine from a runtime package that
++            // is fetched the first time it is needed. The engine is started
++            // The URL the page opens is the one in the address bar, which
++            // `arrive_at` has already put there; the engine is only started
++            // when it is not running, and an engine already running keeps
++            // the page it has.
++            Effect::WebStart { url: _ } => {
++                if self.browser.is_none() && !self.web_pending {
++                    self.web_pending = true;
++                    self.web_worker = Some(WebWorker::start(self.app.state.data.storage_open(), self.servers.clone()));
++                    self.app.web_preparing();
++                }
++            }
++            // A touch or a control: the engine answers with status and
++            // frames, which the next turn takes.
++            Effect::WebSend(out) => {
++                if self.browser.is_some() {
++                    self.web_send(browser_out(out));
++                }
++            }
++            // Stopping the page: the engine stops loading, and a runtime
++            // still downloading is given up on.
++            Effect::WebStop => {
++                if self.browser.is_some() {
++                    self.web_send(browser::Out::Stop);
++                }
++                if self.web_pending {
++                    self.web_pending = false;
++                    if let Some(worker) = self.web_worker.take() {
++                        worker.stop();
++                    }
++                    let why = self
++                        .app
++                        .state
++                        .lang
++                        .pick(["已停止下载浏览器运行时", "已停止下載瀏覽器執行環境", "Stopped fetching the browser runtime"])
++                        .to_string();
++                    self.app.web_stage(WebStanding::Stopped(why));
++                }
++            }
++            // Closing: the engine is stopped and the memory it held let go.
++            Effect::WebClose => {
++                self.web_pending = false;
++                if let Some(worker) = self.web_worker.take() {
++                    worker.stop();
++                }
++                if let Some(host) = self.browser.take()
++                    && let Err(e) = host.close()
++                {
++                    self.app.web_error(format!("{e:#}"));
++                }
++                self.app.web_closed(None);
++            }
++            // The custom source is kept beside the settings, in internal
++            // storage once its data partition is open.
++            Effect::ReadUpdateSource => {
++                let source = read_update_source();
++                self.app.set_update_source(source);
++            }
++            Effect::SaveUpdateSource(source) => {
++                match save_update_source(&source, self.app.state.data.storage_open()) {
++                    Ok(()) => {
++                        let saved = source.trim();
++                        self.app.set_update_source((!saved.is_empty()).then(|| saved.to_string()));
++                        let said = if saved.is_empty() {
++                            self.app.state.lang.pick(["已删除自定义下载源", "已刪除自訂下載源", "Custom source removed"])
++                        } else {
++                            self.app.state.lang.pick(["已保存自定义下载源", "已儲存自訂下載源", "Custom source saved"])
++                        };
++                        self.app.report(said, now);
++                    }
++                    Err(e) => self.app.report(&format!("{e:#}"), now),
++                }
++            }
+         }
+         Ok(Vec::new())
+     }
+@@ -3052,3 +3736,472 @@ impl Pages<'_> {
+         Ok(())
+     }
+ }
++
++/// A file downloading from a URL: the messages the thread sends, the switch
++/// that stops it, and the thread.
++enum UrlEvent {
++    Progress(download::Progress),
++    Ended(Result<String, String>),
++}
++
++/// What fetching, unpacking and starting the browser's runtime says to the
++/// loop.
++enum WebTold {
++    /// How far the runtime has come.
++    Step(browser::Step),
++    /// The engine is started from the runtime, in its jail.
++    Ready(browser::Host),
++    /// The runtime could not be fetched or unpacked, or the engine could not
++    /// be started, and why.
++    Failed(String),
++}
++
++/// Fetching and unpacking the browser's runtime, and starting the engine
++/// from it, on a thread of its own: the jail's diagnosis and the engine's
++/// start take long enough that the page would show them as a freeze.
++struct WebWorker {
++    events: mpsc::Receiver<WebTold>,
++    stop: Arc<AtomicBool>,
++    thread: Option<std::thread::JoinHandle<()>>,
++}
++
++impl WebWorker {
++    /// Fetch the runtime, for a data partition open or not, unpack it, and
++    /// start the engine from it.
++    fn start(data_open: bool, servers: Servers) -> WebWorker {
++        let (tx, events) = mpsc::channel();
++        let stop = Arc::new(AtomicBool::new(false));
++        let stopper = stop.clone();
++        let base = browser::base(data_open);
++        let thread = std::thread::Builder::new()
++            .name("browser-runtime".into())
++            .spawn(move || {
++                let outcome = {
++                    let mut told = |step: browser::Step| {
++                        let _ = tx.send(WebTold::Step(step));
++                    };
++                    browser::prepare(&base, servers, &stopper, &mut told).and_then(|()| browser::Host::open(&base, data_open))
++                };
++                let told = match outcome {
++                    Ok(host) => WebTold::Ready(host),
++                    Err(e) => WebTold::Failed(format!("{e:#}")),
++                };
++                let _ = tx.send(told);
++            })
++            .expect("a browser-runtime thread");
++        WebWorker { events, stop, thread: Some(thread) }
++    }
++
++    /// Give up on the fetch: the download stops at its next piece, and the
++    /// engine is never started.
++    fn stop(&self) {
++        self.stop.store(true, Ordering::Relaxed);
++    }
++}
++
++impl Drop for WebWorker {
++    fn drop(&mut self) {
++        // The download notices the stop at its next piece, but a stalled
++        // socket may take a while to: the thread is let go rather than
++        // joined, so giving up on the runtime does not hold the page's turn.
++        self.stop();
++        let _ = self.thread.take();
++    }
++}
++
++/// The browser runtime's steps, as the page says them.
++fn web_standing(step: browser::Step) -> WebStanding {
++    match step {
++        browser::Step::Fetching { done, total } => WebStanding::Fetching { done, total },
++        browser::Step::Unpacking => WebStanding::Unpacking,
++        browser::Step::Ready => WebStanding::Prepared,
++    }
++}
++
++/// What the page asks of the engine, as the engine hears it.
++fn browser_out(out: WebOut) -> browser::Out {
++    match out {
++        WebOut::Open(url) => browser::Out::Open(url),
++        WebOut::Back => browser::Out::Back,
++        WebOut::Forward => browser::Out::Forward,
++        WebOut::Reload => browser::Out::Reload,
++        WebOut::Stop => browser::Out::Stop,
++        WebOut::TouchDown { x, y, id } => browser::Out::TouchDown(browser::Touch { x: x.into(), y: y.into(), id }),
++        WebOut::TouchMove { x, y, id } => browser::Out::TouchMove(browser::Touch { x: x.into(), y: y.into(), id }),
++        WebOut::TouchUp { x, y, id } => browser::Out::TouchUp(browser::Touch { x: x.into(), y: y.into(), id }),
++        WebOut::Close => browser::Out::Close,
++    }
++}
++
++/// What a root job tells the page: the stage it has reached, then how it
++/// ended.
++enum RootTold {
++    Stage(RootStage),
++    Ended(Result<RootEnd, String>),
++}
++
++/// What a root job does: patches the current boot slot for KernelPatch,
++/// puts its kernel back, or installs the manager on its own.
++enum RootJob {
++    Enable(root::Options),
++    Disable,
++    Manager,
++}
++
++/// A root job on a thread of its own: patching a boot image takes minutes,
++/// and the pages keep running while it does.
++struct RootWorker {
++    events: mpsc::Receiver<RootTold>,
++    thread: Option<std::thread::JoinHandle<()>>,
++}
++
++impl RootWorker {
++    fn start(job: RootJob) -> Result<RootWorker> {
++        let (tx, events) = mpsc::channel();
++        let thread = std::thread::Builder::new().name("root".into()).spawn(move || {
++            let ctx = root::Context::system();
++            let mut tell = |stage: root::RootStage| {
++                let _ = tx.send(RootTold::Stage(root_stage(stage)));
++            };
++            let ended = match job {
++                RootJob::Enable(options) => root::enable(&ctx, &options, &mut tell).map(root_made).map(RootEnd::Enabled),
++                RootJob::Disable => root::disable(&ctx, root::Which::Current, &mut tell).map(|done| RootEnd::Disabled {
++                    slots: done.restored.iter().map(|restore| restore.slot.clone()).collect(),
++                    notes: done.notes,
++                }),
++                RootJob::Manager => root::install_manager(&ctx, &mut tell).map(|manager| RootEnd::Manager { sha256: manager.sha256 }),
++            };
++            let _ = tx.send(RootTold::Ended(ended.map_err(|e| format!("{e:#}"))));
++        })?;
++        Ok(RootWorker { events, thread: Some(thread) })
++    }
++}
++
++impl Drop for RootWorker {
++    fn drop(&mut self) {
++        // The job runs to the end even where the page it was asked from is
++        // gone: it writes the boot partition, and stopping half-way would
++        // leave the phone unable to start.
++        let _ = self.thread.take();
++    }
++}
++
++/// Asking the maker's server or page for the official full package, which
++/// takes as long as the network takes.
++struct OfficialChecker {
++    events: mpsc::Receiver<Result<FullPackage, String>>,
++    thread: Option<std::thread::JoinHandle<()>>,
++}
++
++impl OfficialChecker {
++    fn start(device: skyward_config::Device, installed: Installed, update: Option<Update>, servers: Servers) -> Result<OfficialChecker> {
++        let (tx, events) = mpsc::channel();
++        let thread = std::thread::Builder::new().name("official".into()).spawn(move || {
++            let agent = skyward_net::http::agent(servers);
++            let found = official::full_package_with(&agent, &device, Some(&installed), update.as_ref())
++                .map_err(|e| official::Failure::classify(&e).to_string());
++            let _ = tx.send(found);
++        })?;
++        Ok(OfficialChecker { events, thread: Some(thread) })
++    }
++}
++
++impl Drop for OfficialChecker {
++    fn drop(&mut self) {
++        if let Some(thread) = self.thread.take() {
++            let _ = thread.join();
++        }
++    }
++}
++
++struct UrlDownloader {
++    events: mpsc::Receiver<UrlEvent>,
++    stop: Arc<AtomicBool>,
++    paused: Arc<AtomicBool>,
++    thread: Option<std::thread::JoinHandle<()>>,
++}
++
++impl UrlDownloader {
++    fn start(url: String, name: String, servers: Servers) -> Result<UrlDownloader> {
++        Self::start_in(url, name, "Download", servers)
++    }
++
++    /// Download into `folder` of internal storage: the shared `Download`
++    /// folder for a file the user asked for, the update page's own for a
++    /// full package it installs.
++    fn start_in(url: String, name: String, folder: &'static str, servers: Servers) -> Result<UrlDownloader> {
++        let (tx, events) = mpsc::channel();
++        let stop = Arc::new(AtomicBool::new(false));
++        let paused = Arc::new(AtomicBool::new(false));
++        let (stopping, holding) = (stop.clone(), paused.clone());
++        let thread = std::thread::Builder::new().name("url-download".into()).spawn(move || {
++            let agent = skyward_net::http::agent(servers);
++            let path = Path::new(skyward_crypto::data::SDCARD).join(folder).join(&name);
++            let mut tell = |progress| {
++                let _ = tx.send(UrlEvent::Progress(progress));
++            };
++            let ended = download::save(&agent, &url, &path, &stopping, &holding, &mut tell)
++                .map(|()| path.display().to_string())
++                .map_err(|e| format!("{e:#}"));
++            let _ = tx.send(UrlEvent::Ended(ended));
++        })?;
++        Ok(UrlDownloader { events, stop, paused, thread: Some(thread) })
++    }
++
++    fn stop(&self) {
++        self.stop.store(true, Ordering::Relaxed);
++    }
++
++    fn pause(&self) {
++        self.paused.store(true, Ordering::Relaxed);
++    }
++
++    fn resume(&self) {
++        self.paused.store(false, Ordering::Relaxed);
++    }
++}
++
++impl Drop for UrlDownloader {
++    fn drop(&mut self) {
++        self.stop.store(true, Ordering::Relaxed);
++        if let Some(thread) = self.thread.take() {
++            let _ = thread.join();
++        }
++    }
++}
++
++/// The page the download page's QR code opens: another phone enters a URL,
++/// and the page sends it back to the recovery.
++struct UrlForm {
++    addr: String,
++    requests: mpsc::Receiver<String>,
++}
++
++impl UrlForm {
++    fn start() -> Result<UrlForm> {
++        let mut bound = None;
++        for port in 8080..8090 {
++            if let Ok(listener) = TcpListener::bind(("0.0.0.0", port)) {
++                bound = Some((listener, port));
++                break;
++            }
++        }
++        let (listener, port) = bound.context("no port from 8080 to 8089 could be bound")?;
++        listener.set_nonblocking(true).context("make the QR page's listener non-blocking")?;
++        let ip = local_ip().unwrap_or_else(|| "127.0.0.1".into());
++        let addr = format!("http://{ip}:{port}/");
++        let (tx, requests) = mpsc::channel();
++        std::thread::Builder::new().name("url-form".into()).spawn(move || serve_url_form(listener, tx))?;
++        Ok(UrlForm { addr, requests })
++    }
++}
++
++/// The address another phone can reach this recovery at, as the route to
++/// the outside world names it.
++fn local_ip() -> Option<String> {
++    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
++    socket.connect("8.8.8.8:80").ok()?;
++    Some(socket.local_addr().ok()?.ip().to_string())
++}
++
++fn serve_url_form(listener: TcpListener, requests: mpsc::Sender<String>) {
++    loop {
++        match listener.accept() {
++            Ok((mut stream, _)) => {
++                let _ = answer_url_form(&mut stream, &requests);
++            }
++            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(100)),
++            Err(_) => std::thread::sleep(Duration::from_millis(200)),
++        }
++    }
++}
++
++fn answer_url_form(stream: &mut std::net::TcpStream, requests: &mpsc::Sender<String>) -> Result<()> {
++    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
++    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
++    let mut buf = vec![0u8; 8192];
++    let n = stream.read(&mut buf)?;
++    let request = String::from_utf8_lossy(&buf[..n]);
++    let path = request.lines().next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or("/");
++    if let Some(query) = path.strip_prefix("/send?") {
++        let url = query.split('&').find_map(|pair| pair.strip_prefix("url=")).map(url_query_decode).unwrap_or_default();
++        if !url.is_empty() {
++            let _ = requests.send(url);
++        }
++        let body = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Skyward</title><body style=\"background:#111;color:#eee;font:18px system-ui;padding:2em\"><h2>已发回手机</h2><p>回到 recovery 的下载页查看。</p>";
++        write_http(stream, "200 OK", body)?;
++        return Ok(());
++    }
++    if path == "/" || path.starts_with("/?") {
++        let body = "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Skyward Download</title></head><body style=\"background:#111;color:#eee;font:18px system-ui;padding:2em;max-width:680px;margin:auto\"><h1>发一个下载链接</h1><p>在下面输入完整网址，发回 recovery 的下载页。</p><form action=\"/send\" method=\"get\"><input name=\"url\" type=\"url\" required placeholder=\"https://example.com/rom.zip\" style=\"width:100%;box-sizing:border-box;font:18px system-ui;padding:.8em;border:1px solid #555;border-radius:12px;background:#222;color:#eee\"><button style=\"margin-top:1em;width:100%;font:18px system-ui;padding:.9em;border:0;border-radius:12px;background:#4d8dff;color:#fff\">发回手机</button></form><p style=\"color:#aaa\">服务只在 recovery 运行时可用。</p></body></html>";
++        write_http(stream, "200 OK", body)?;
++        return Ok(());
++    }
++    write_http(stream, "404 Not Found", "not found")?;
++    Ok(())
++}
++
++fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) -> Result<()> {
++    write!(
++        stream,
++        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++        body.len()
++    )?;
++    stream.flush()?;
++    Ok(())
++}
++
++fn url_query_decode(text: &str) -> String {
++    let bytes = text.as_bytes();
++    let mut out = Vec::with_capacity(bytes.len());
++    let mut i = 0;
++    while i < bytes.len() {
++        match bytes[i] {
++            b'+' => out.push(b' '),
++            b'%' if i + 2 < bytes.len() => {
++                if let Ok(v) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
++                    out.push(v);
++                    i += 3;
++                    continue;
++                }
++                out.push(b'%');
++            }
++            b => out.push(b),
++        }
++        i += 1;
++    }
++    String::from_utf8_lossy(&out).into_owned()
++}
++/// A web page being read as text: the thread's answer, once.
++struct WebFetcher {
++    events: mpsc::Receiver<Result<WebPage, String>>,
++    thread: Option<std::thread::JoinHandle<()>>,
++}
++
++impl WebFetcher {
++    fn start(url: String, servers: Servers) -> Result<WebFetcher> {
++        let (tx, events) = mpsc::channel();
++        let thread = std::thread::Builder::new().name("web".into()).spawn(move || {
++            let agent = skyward_net::http::agent(servers);
++            let page = fetch_web(&agent, &url);
++            let _ = tx.send(page);
++        })?;
++        Ok(WebFetcher { events, thread: Some(thread) })
++    }
++}
++
++impl Drop for WebFetcher {
++    fn drop(&mut self) {
++        if let Some(thread) = self.thread.take() {
++            let _ = thread.join();
++        }
++    }
++}
++
++fn fetch_web(agent: &ureq::Agent, url: &str) -> Result<WebPage, String> {
++    let mut response = agent.get(url).call().map_err(|e| format!("{e:#}"))?;
++    let status = response.status().as_u16();
++    if !(200..400).contains(&status) {
++        return Err(format!("the server answered {status}"));
++    }
++    let mut bytes = Vec::new();
++    response
++        .body_mut()
++        .with_config()
++        .limit(4 << 20)
++        .reader()
++        .take(4 << 20)
++        .read_to_end(&mut bytes)
++        .map_err(|e| format!("read the page: {e}"))?;
++    let html = String::from_utf8_lossy(&bytes).into_owned();
++    let title = html_title(&html);
++    let text = html_text(&html);
++    Ok(WebPage { url: url.to_string(), title, text })
++}
++
++fn html_title(html: &str) -> String {
++    let lower = html.to_ascii_lowercase();
++    let Some(at) = lower.find("<title") else { return String::new() };
++    let Some(open) = lower[at..].find('>') else { return String::new() };
++    let start = at + open + 1;
++    let Some(end) = lower[start..].find("</title>") else { return String::new() };
++    decode_entities(html[start..start + end].trim())
++}
++
++fn html_text(html: &str) -> String {
++    let mut out = String::new();
++    let bytes = html.as_bytes();
++    let mut i = 0;
++    while i < bytes.len() {
++        if bytes[i] == b'<' {
++            let Some(close) = html[i..].find('>') else { break };
++            let tag = html[i + 1..i + close].trim();
++            let name = tag.split_whitespace().next().unwrap_or("").trim_start_matches('/').to_ascii_lowercase();
++            i += close + 1;
++            if matches!(name.as_str(), "script" | "style" | "noscript") && !tag.starts_with('/') {
++                let end = format!("</{name}>");
++                if let Some(at) = html[i..].to_ascii_lowercase().find(&end) {
++                    i += at + end.len();
++                }
++                continue;
++            }
++            if matches!(
++                name.as_str(),
++                "br" | "p" | "div" | "li" | "tr" | "td" | "th" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "article" | "header" | "footer" | "blockquote" | "pre" | "hr" | "table" | "ul" | "ol"
++            ) {
++                out.push('\n');
++            }
++            continue;
++        }
++        let ch = html[i..].chars().next().unwrap_or(' ');
++        out.push(ch);
++        i += ch.len_utf8();
++    }
++    let decoded = decode_entities(&out);
++    let mut lines: Vec<String> = Vec::new();
++    for line in decoded.lines() {
++        let clean = line.split_whitespace().collect::<Vec<_>>().join(" ");
++        if clean.is_empty() {
++            if lines.last().is_some_and(|l| !l.is_empty()) {
++                lines.push(String::new());
++            }
++        } else {
++            lines.push(clean);
++        }
++    }
++    let mut text = lines.join("\n");
++    text.truncate(40000);
++    text
++}
++
++fn decode_entities(text: &str) -> String {
++    let mut out = String::with_capacity(text.len());
++    let mut rest = text;
++    while let Some(at) = rest.find('&') {
++        out.push_str(&rest[..at]);
++        rest = &rest[at..];
++        let Some(end) = rest.find(';') else {
++            out.push_str(rest);
++            return out;
++        };
++        let entity = &rest[1..end];
++        let decoded = match entity {
++            "amp" => Some('&'),
++            "lt" => Some('<'),
++            "gt" => Some('>'),
++            "quot" => Some('"'),
++            "apos" => Some('\''),
++            "nbsp" => Some(' '),
++            _ if entity.starts_with("#x") || entity.starts_with("#X") => u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32),
++            _ if entity.starts_with('#') => entity[1..].parse().ok().and_then(char::from_u32),
++            _ => None,
++        };
++        match decoded {
++            Some(ch) => out.push(ch),
++            None => out.push_str(&rest[..=end]),
++        }
++        rest = &rest[end + 1..];
++    }
++    out.push_str(rest);
++    out
++}
+diff --git a/crates/skyward/src/updates.rs b/crates/skyward/src/updates.rs
+index b5f0dae..5672f5f 100644
+--- a/crates/skyward/src/updates.rs
++++ b/crates/skyward/src/updates.rs
+@@ -41,12 +41,15 @@ pub enum Task {
+     /// Ask GitHub for Skyward's newest release and its zip for the phone
+     /// `codename` names; where that fails, `probe` says whether the network
+     /// is why.
+-    CheckSkyward { probe: String, codename: String },
++    CheckSkyward { probe: String, codename: String, repo: String },
+     /// Download `build` to `path`, check that its image is Skyward for the
+     /// phone `codename` names, and write the image into the recovery
+     /// partitions of the slot that starts next and of any other slot that
+     /// holds Skyward.
+     UpdateSkyward { build: Build, codename: String, path: PathBuf },
++    /// Write the recovery image already at `path` into the recovery
++    /// partitions; it is checked as Skyward for `codename`.
++    UpdateSkywardFile { path: PathBuf, codename: String },
+ }
+ 
+ pub enum Event {
+@@ -135,16 +138,19 @@ impl Worker {
+                     let end = fetch(&servers, release.urls.clone(), &sum, &release.name, &path, &stopping, &using, &tell, &mut refused);
+                     tell(Event::Ended(end));
+                 }
+-                Task::CheckSkyward { probe, codename } => {
++                Task::CheckSkyward { probe, codename, repo } => {
+                     let a = http::agent(servers.clone());
+                     *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());
+-                    let answer = github::ask(&a, &codename, skyward_info::VERSION).map_err(|e| unanswered(&e, github::LATEST, &probe, &servers));
++                    let answer = github::ask(&a, &repo, &codename, skyward_info::VERSION).map_err(|e| unanswered(&e, &github::latest(&repo), &probe, &servers));
+                     tell(Event::SkywardChecked(answer));
+                 }
+                 // GitHub's API hands the zip out at a short-lived address
+                 // of the file itself, which it gives again once one has
+                 // run out and is turned down; the release's link on
+                 // github.com is tried after it.
++                Task::UpdateSkywardFile { path, codename } => {
++                    tell(Event::Ended(write_raw(&path, &codename, &tell)));
++                }
+                 Task::UpdateSkyward { build, codename, path } => {
+                     let a = http::agent(servers.clone());
+                     *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());
+@@ -172,7 +178,7 @@ impl Worker {
+                         // Stopping asked for as the last of it came is
+                         // stopping still: nothing is written.
+                         End::Downloaded if stopping.load(Ordering::Relaxed) => End::Stopped,
+-                        End::Downloaded => write(&path, &codename, &tell),
++                        End::Downloaded => write(&path, &codename, &tell, build.raw),
+                         other => other,
+                     };
+                     // The zip is held in memory, and is done with once
+@@ -330,10 +336,23 @@ fn fetch(
+ /// `codename` names, into the recovery partitions of the slot that starts
+ /// next and of any other slot that holds Skyward, telling how far that has
+ /// come.
+-fn write(path: &Path, codename: &str, tell: &dyn Fn(Event)) -> End {
++fn write(path: &Path, codename: &str, tell: &dyn Fn(Event), raw: bool) -> End {
++    if raw {
++        return write_raw(path, codename, tell);
++    }
++    write_image(|| upgrade::unzip(path), codename, tell)
++}
++
++/// Write the recovery image at `path` itself, checked as Skyward for the
++/// phone, into the recovery partitions.
++fn write_raw(path: &Path, codename: &str, tell: &dyn Fn(Event)) -> End {
++    write_image(|| std::fs::read(path).with_context(|| format!("read {}", path.display())), codename, tell)
++}
++
++fn write_image(read: impl Fn() -> Result<Vec<u8>>, codename: &str, tell: &dyn Fn(Event)) -> End {
+     let dir = Path::new(skyward_block::BY_NAME);
+     let ready = || -> Result<(Vec<u8>, Vec<Slot>)> {
+-        let image = upgrade::unzip(path)?;
++        let image = read()?;
+         upgrade::check(&image, codename)?;
+         let next = skyward_vab::boot::next_slot().context("ask which slot starts next")?;
+         Ok((image, upgrade::slots(dir, next)?))
+diff --git a/crates/skyward/src/wlan.rs b/crates/skyward/src/wlan.rs
+index 734a499..cacac9c 100644
+--- a/crates/skyward/src/wlan.rs
++++ b/crates/skyward/src/wlan.rs
+@@ -640,7 +640,20 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
+             thread::sleep(Duration::from_millis(100));
+         }
+     }
+-    iface::set_up(&cfg.interface, true)
++    // The interface appears before the driver has finished bringing the
++    // chip up, and setting it up meanwhile is answered EBUSY; it is tried
++    // until the driver takes it.
++    let until = Instant::now() + Duration::from_secs(10);
++    loop {
++        match iface::set_up(&cfg.interface, true) {
++            Ok(()) => return Ok(()),
++            Err(e) if Instant::now() < until => {
++                skyward_sys::kmsg(&format!("the WLAN interface is not ready yet: {e:#}"))?;
++                thread::sleep(Duration::from_millis(200));
++            }
++            Err(e) => return Err(e).with_context(|| format!("bring {} up", cfg.interface)),
++        }
++    }
+ }
+ 
+ /// Put a file the driver asks for where the firmware loader looks. One the
+@@ -672,6 +685,21 @@ fn place(file: &Firmware) -> Result<()> {
+     }
+ }
+ 
++/// The country whose WLAN rules the phone is set to: the market it was
++/// built for, as the properties name it, or China where they name none
++/// (the builds this was brought up on are Chinese ones).
++fn country() -> String {
++    const NAMES: [&str; 3] = ["ro.boot.ptcountrycode", "ro.vendor.radio.build_region", "ro.product.locale.region"];
++    for name in NAMES {
++        let Some(value) = skyward_sys::prop(name) else { continue };
++        let code = value.trim().to_ascii_uppercase();
++        if code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) {
++            return code;
++        }
++    }
++    "CN".to_string()
++}
++
+ /// Start the supplicant on the interface, and wait for its control socket.
+ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
+     let home = Path::new(HOME);
+@@ -681,8 +709,29 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
+     std::os::unix::fs::chown(&sockets, Some(WIFI), Some(WIFI)).with_context(|| format!("give {} to the supplicant", sockets.display()))?;
+     fs::set_permissions(&sockets, fs::Permissions::from_mode(0o770)).with_context(|| format!("keep {} to the supplicant", sockets.display()))?;
+     let settings = home.join("wpa_supplicant.conf");
+-    fs::write(&settings, format!("ctrl_interface={}\nupdate_config=0\np2p_disabled=1\npmf=1\nsae_pwe=2\n", sockets.display()))
+-        .with_context(|| format!("write {}", settings.display()))?;
++    // The country the phone was sold in, so that the channels its rules
++    // open, the 5 GHz ones among them, are scanned and joined. Without one
++    // the kernel keeps the world rules, which leave the 5.8 GHz channels
++    // to a passive scan and some access points never show.
++    let country = country();
++    fs::write(
++        &settings,
++        format!(
++            "ctrl_interface={}\n\
++             update_config=0\n\
++             p2p_disabled=1\n\
++             # Ask the supplicant for its own scans: the chip's offloaded ones do not\n\
++             # cover every band, and a 5 GHz network left out cannot be joined.\n\
++             disable_scan_offload=1\n\
++             # SAE both ways: the H2E newer access points want, and the\n\
++             # hunting-and-pecking the older ones do.\n\
++             sae_pwe=2\n\
++             # The country the phone was sold in, whose rules open its channels.\n\
++             country={country}\n",
++            sockets.display()
++        ),
++    )
++    .with_context(|| format!("write {}", settings.display()))?;
+     fs::set_permissions(&settings, fs::Permissions::from_mode(0o644)).with_context(|| format!("open {} to the supplicant", settings.display()))?;
+     let socket = sockets.join(&cfg.interface);
+     // One an earlier run left would answer nothing.
+@@ -693,16 +742,23 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
+     if let Some(dir) = libraries {
+         path.push(dir.to_string_lossy().into_owned());
+     }
+-    let mut child = Process::new(&cfg.supplicant)
++    let mut command = Process::new(&cfg.supplicant);
++    command
+         .args(["-i", &cfg.interface, "-D", "nl80211", "-c"])
+         .arg(&settings)
+         .env("LD_LIBRARY_PATH", path.join(":"))
+         .current_dir("/")
+         .stdin(Stdio::null())
+         .stdout(Stdio::null())
+-        .stderr(Stdio::null())
+-        .spawn()
+-        .with_context(|| format!("start {}", cfg.supplicant))?;
++        .stderr(Stdio::null());
++    // A vendor supplicant built with Android's AIDL interface registers a
++    // service the recovery's service directory does not know; the library
++    // named here answers that registration as done, so the supplicant goes
++    // on to the interface the pages join networks over.
++    if let Some(preload) = &cfg.preload {
++        command.env("LD_PRELOAD", preload);
++    }
++    let mut child = command.spawn().with_context(|| format!("start {}", cfg.supplicant))?;
+     let until = Instant::now() + SOCKET_WAIT;
+     while !socket.exists() {
+         if let Some(status) = child.try_wait().context("look at wpa_supplicant")? {
