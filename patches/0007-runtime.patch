@@ -901,7 +901,7 @@ index 8410434..a2d9d90 100644
      file.sync_all().with_context(|| format!("write {WRITING}"))?;
      fs::rename(WRITING, FILE).with_context(|| format!("move {WRITING} over {FILE}"))?;
 diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
-index 06374c8..a8e146f 100644
+index 06374c8..9e73316 100644
 --- a/crates/skyward/src/ui.rs
 +++ b/crates/skyward/src/ui.rs
 @@ -1,4 +1,5 @@
@@ -1484,7 +1484,7 @@ index 06374c8..a8e146f 100644
      /// What the terminal's shell wrote, and its end.
      fn shell_told(&mut self) -> Result<()> {
          let Some(sh) = &mut self.shell else { return Ok(()) };
-@@ -2495,11 +2848,149 @@ impl Pages<'_> {
+@@ -2495,11 +2848,152 @@ impl Pages<'_> {
              };
              // What the pages ask for in answer to the work done goes on
              // after it.
@@ -1532,16 +1532,19 @@ index 06374c8..a8e146f 100644
 +                    self.app.web_keyboard(show, purpose.min(u8::MAX as u32) as u8);
 +                }
 +                // The engine's own downloads land in the phone's Download
-+                // folder; the page has no list of them yet, so the log is
-+                // where they are seen.
-+                browser::Event::Download(download) if download.stage != browser::DownloadStage::Progress => {
-+                    let line = format!(
-+                        "the browser's download {} is {:?} ({} of {} KiB)",
-+                        download.name, download.stage, download.got_kib, download.total_kib
-+                    );
-+                    let _ = skyward_sys::kmsg(&line);
++                // folder, and the page lists them as they come, as the
++                // browser it copies does; each end also goes to the log.
++                browser::Event::Download(download) => {
++                    let running = matches!(download.stage, browser::DownloadStage::Started | browser::DownloadStage::Progress);
++                    self.app.web_download(download.id, download.name.clone(), download.percent, download.total_kib, download.got_kib, running);
++                    if !running {
++                        let line = format!(
++                            "the browser's download {} is {:?} ({} of {} KiB)",
++                            download.name, download.stage, download.got_kib, download.total_kib
++                        );
++                        let _ = skyward_sys::kmsg(&line);
++                    }
 +                }
-+                browser::Event::Download(_) => {}
 +                browser::Event::Cleared(outcome) => {
 +                    if let Err(why) = outcome {
 +                        self.app.web_error(why);
@@ -1638,7 +1641,7 @@ index 06374c8..a8e146f 100644
          }
          Ok(())
      }
-@@ -2583,6 +3074,56 @@ impl Pages<'_> {
+@@ -2583,6 +3077,56 @@ impl Pages<'_> {
                  }
              }
              Effect::InstallSystem { size } => self.installer.as_ref().context("no installer holds a system")?.install_system(size),
@@ -1695,7 +1698,7 @@ index 06374c8..a8e146f 100644
              // The decrypt page shows meanwhile that the work is
              // under way, and takes nothing more until it is done.
              Effect::OpenData => {
-@@ -2641,13 +3182,47 @@ impl Pages<'_> {
+@@ -2641,13 +3185,47 @@ impl Pages<'_> {
                  wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0 })
              }
              Effect::LeaveWlan => wlan_worker(&self.wlan)?.send(wlan::Command::Leave),
@@ -1744,7 +1747,7 @@ index 06374c8..a8e146f 100644
                  self.skyward_checker = Some(updates::Worker::start(task, self.servers.clone())?);
              }
              // The zip goes into the recovery's own folder, which is
-@@ -2656,11 +3231,18 @@ impl Pages<'_> {
+@@ -2656,11 +3234,18 @@ impl Pages<'_> {
              Effect::UpdateSkyward(build) => {
                  ensure!(self.skyward_updater.is_none(), "Skyward is being updated already");
                  ensure!(self.installer.is_none(), "an installer is running already");
@@ -1764,7 +1767,7 @@ index 06374c8..a8e146f 100644
              Effect::StopSkywardUpdate => self.skyward_updater.as_ref().context("Skyward is not being updated")?.stop(),
              // Logs that cannot be saved are the page's to report;
              // the recovery carries on.
-@@ -2719,6 +3301,129 @@ impl Pages<'_> {
+@@ -2719,6 +3304,129 @@ impl Pages<'_> {
              }
              Effect::EnterRecovery => self.enter_recovery()?,
              Effect::FileTransfer(on) => self.file_transfer(on, now)?,
@@ -1894,7 +1897,7 @@ index 06374c8..a8e146f 100644
          }
          Ok(Vec::new())
      }
-@@ -3052,3 +3757,472 @@ impl Pages<'_> {
+@@ -3052,3 +3760,473 @@ impl Pages<'_> {
          Ok(())
      }
  }
@@ -1988,6 +1991,7 @@ index 06374c8..a8e146f 100644
 +        WebOut::Forward => browser::Out::Forward,
 +        WebOut::Reload => browser::Out::Reload,
 +        WebOut::Stop => browser::Out::Stop,
++        WebOut::CancelDownload(id) => browser::Out::CancelDownload(id),
 +        WebOut::TouchDown { x, y, id } => browser::Out::TouchDown(browser::Touch { x: x.into(), y: y.into(), id }),
 +        WebOut::TouchMove { x, y, id } => browser::Out::TouchMove(browser::Touch { x: x.into(), y: y.into(), id }),
 +        WebOut::TouchUp { x, y, id } => browser::Out::TouchUp(browser::Touch { x: x.into(), y: y.into(), id }),

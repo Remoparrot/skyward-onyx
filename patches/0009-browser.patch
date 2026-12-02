@@ -4161,10 +4161,10 @@ index bd849fc..0b378e9 100644
  zip = { version = "8.6.0", default-features = false }
 diff --git a/crates/skyward/src/browser.rs b/crates/skyward/src/browser.rs
 new file mode 100644
-index 0000000..01ac536
+index 0000000..31d7b64
 --- /dev/null
 +++ b/crates/skyward/src/browser.rs
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,450 @@
 +//! The browser engine, and the runtime package it runs from.
 +//!
 +//! The engine is a WPE WebKit built for the recovery's own libraries, and it
@@ -4236,6 +4236,24 @@ index 0000000..01ac536
 +
 +/// The package's name inside [`base`].
 +const PACKAGE: &str = "runtime.zst";
++/// Where the browser writes what it did and what went wrong, as the build
++/// this port follows does: on the phone's own storage, so it can be read
++/// after the recovery has gone.
++const LOG: &str = "/sdcard/Skyward/browser.log";
++
++/// Add a line to [`LOG`], and to the kernel log, best effort: a phone whose
++/// storage is not mounted still gets the kernel's copy.
++pub fn note(line: &str) {
++    let _ = skyward_sys::kmsg(&format!("browser: {line}"));
++    let path = Path::new(LOG);
++    if let Some(dir) = path.parent() {
++        let _ = fs::create_dir_all(dir);
++    }
++    use std::io::Write;
++    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
++        let _ = writeln!(file, "{line}");
++    }
++}
 +/// Where the runtime and the engine's own files live once the data
 +/// partition is open.
 +const DATA: &str = "/data/skyward/browser";
@@ -4286,6 +4304,7 @@ index 0000000..01ac536
 +pub fn prepare(base: &Path, servers: Servers, stop: &AtomicBool, told: &mut dyn FnMut(Step)) -> Result<()> {
 +    let expect = expectations();
 +    if runtime::installed(base, &expect) {
++        note(&format!("runtime already under {}", base.display()));
 +        told(Step::Ready);
 +        return Ok(());
 +    }
@@ -4299,6 +4318,7 @@ index 0000000..01ac536
 +        }
 +        fetch(&package, servers, stop, told)?;
 +    }
++    note(&format!("unpacking {} into {}", package.display(), base.display()));
 +    told(Step::Unpacking);
 +    let durable = base.starts_with(DATA);
 +    runtime::install(&package, base, Some(&expect), durable).with_context(|| {
@@ -4307,6 +4327,7 @@ index 0000000..01ac536
 +            package.display()
 +        )
 +    })?;
++    note(&format!("runtime ready under {}", base.display()));
 +    told(Step::Ready);
 +    Ok(())
 +}
@@ -4390,6 +4411,7 @@ index 0000000..01ac536
 +            base.join("downloads")
 +        };
 +        fs::create_dir_all(&downloads).with_context(|| format!("creating {}", downloads.display()))?;
++        let downloads_shown = downloads.display().to_string();
 +        config.downloads = downloads;
 +        // The pages speak every language the recovery does; the font the
 +        // ramdisk already carries makes the ones it does not embed readable.
@@ -4403,14 +4425,12 @@ index 0000000..01ac536
 +        if hook.is_file() {
 +            config = config.with_hook(hook);
 +        }
-+        // The fuxi browser build ships this hook; it sets the phone user
-+        // agent and asks WebKit to download what it cannot display instead of
-+        // navigating away. Without it those navigations simply fail.
-+        let hook = Path::new(HOOK);
-+        if hook.is_file() {
-+            config = config.with_hook(hook);
-+        }
-+        let browser = Browser::open(&config).map_err(|e| anyhow::anyhow!("{e}"))?;
++        note(&format!("starting the engine from {} (downloads {downloads_shown})", base.display()));
++        let browser = Browser::open(&config).map_err(|e| {
++            note(&format!("the engine did not start: {e}"));
++            anyhow::anyhow!("{e}")
++        })?;
++        note(&format!("engine started, {} bytes a frame", browser.frame_size().0 * browser.frame_size().1 * 4));
 +        Ok(Host { browser })
 +    }
 +
