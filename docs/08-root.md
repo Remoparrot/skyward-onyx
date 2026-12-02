@@ -81,3 +81,13 @@
 - 本版镜像本身**还没在 onyx 上刷过**（见 [`00-status.md`](00-status.md)），Root 自然更没机会验证。
 
 真机验证顺序建议：先备好原厂 boot（fastboot 能刷回） → 只在 recovery 里跑「打补丁前」的校验与 superkey 生成 → 再真正打补丁 → 重启看系统能否起来 → 打开管理器确认授权 → 最后试一次「移除 Root」。
+
+
+## 8. v0.5.1-*.2 起：init_boot 优先的 KernelSU LKM
+
+从 0.5.1-vermeer.2 / 0.5.1-onyx.2 起，`crates/skyward/src/root.rs` 的 `inspect()` 会先看 `/dev/block/by-name/init_boot_<slot>`：
+
+- **有 init_boot**（K70、Turbo 4 Pro 都有）：走 KernelSU LKM。备份 `init_boot-<slot>.img.bak` → 从 `/skyward/sukisu-nova.apk` 解出 `lib/arm64-v8a/liblaapkjdiji.so`（即 ksud 3.0.0）→ `ksud boot-patch --boot <备份> --partition init_boot --out <目录> --out-name init_boot.img` → 校验输出大小等于分区、header 可读、ramdisk 含 `kernelsu.ko` → 写回 `init_boot_<slot>` 并回读比对 → 失败自动写回备份；管理器照旧装进 `/data/app`。
+- **没有 init_boot**：保留原 KernelPatch 路径（kptools + kpimg + superkey，改 `boot`）。
+
+K70 真机结果：recovery 写入成功，重启后 SukiSU Nova 显示 LKM / 工作中、ksud 以 root 运行；应用通过 `/system/bin/su` 申请 root 的授权链路（allowlist / su_compat）仍在验证，尚未闭环。onyx 未上机。

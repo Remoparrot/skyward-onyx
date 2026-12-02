@@ -721,7 +721,7 @@ index 43e241f..ffc8b2e 100644
 +    Ok(())
 +}
 diff --git a/crates/skyward/src/main.rs b/crates/skyward/src/main.rs
-index 3415161..d8b6687 100644
+index 3415161..55e5088 100644
 --- a/crates/skyward/src/main.rs
 +++ b/crates/skyward/src/main.rs
 @@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
@@ -742,7 +742,127 @@ index 3415161..d8b6687 100644
  mod secure;
  #[cfg(target_os = "android")]
  mod services;
-@@ -828,7 +832,14 @@ fn recovery() -> Result<()> {
+@@ -222,6 +226,31 @@ enum Cmd {
+         #[arg(long)]
+         dump: Option<std::path::PathBuf>,
+     },
++    /// TEMPORARY (removed before release): run the one-click Root job
++    /// headlessly, as the Root page does.
++    #[cfg(target_os = "android")]
++    RootEnable {
++        /// Patch both slots instead of only the booted one.
++        #[arg(long)]
++        both: bool,
++        /// Do not install the manager.
++        #[arg(long)]
++        no_manager: bool,
++    },
++    /// TEMPORARY (removed before release): open the browser engine headlessly
++    /// so its jail can be tested without the panel.
++    #[cfg(target_os = "android")]
++    BrowserProbe {
++        /// How long to keep the engine up after it starts.
++        #[arg(long, default_value_t = 3)]
++        seconds: u64,
++        /// The page to load; example.com when left out.
++        #[arg(long)]
++        url: Option<String>,
++        /// Write the last frame here, as B, G, R, A pixels.
++        #[arg(long)]
++        frame: Option<std::path::PathBuf>,
++    },
+ }
+ 
+ fn main() -> Result<()> {
+@@ -330,6 +359,87 @@ fn main() -> Result<()> {
+             Ok(())
+         }
+         #[cfg(target_os = "android")]
++        Cmd::RootEnable { both, no_manager } => {
++            let options = root::Options {
++                which: if both { root::Which::Both } else { root::Which::Current },
++                install_manager: !no_manager,
++            };
++            let ctx = root::Context::system();
++            let mut last = String::new();
++            let outcome = root::enable(&ctx, &options, &mut |stage| {
++                let now = format!("{stage:?}");
++                if now != last {
++                    println!("stage {now}");
++                    last = now;
++                }
++            })?;
++            println!(
++                "done slots={:?} superkey={} manager={:?}",
++                outcome.slots,
++                outcome.superkey_path.display(),
++                outcome.manager.as_ref().map(|m| m.apk.display().to_string())
++            );
++            Ok(())
++        }
++        #[cfg(target_os = "android")]
++        Cmd::BrowserProbe { seconds, url, frame } => {
++            let base = std::path::Path::new("/data/skyward/browser");
++            let mut config = skyward_browser::Config::new(base.join("rootfs"));
++            config.downloads = base.join("downloads");
++            config.resolv = std::path::Path::new("/etc/resolv.conf").is_file().then(|| "/etc/resolv.conf".into());
++            let font = std::path::Path::new("/skyward/MiSansVF.ttf");
++            if font.is_file() {
++                config = config.with_font(font);
++            }
++            let hook = std::path::Path::new("/skyward/libskyward_wpe_hook.so");
++            if hook.is_file() {
++                config = config.with_hook(hook);
++            }
++            match skyward_browser::Browser::open(&config) {
++                Ok(mut browser) => {
++                    println!("browser opened pid={}", browser.pid());
++                    let url = url.unwrap_or_else(|| "https://example.com/".to_string());
++                    if let Err(e) = browser.send(skyward_browser::Out::Open(url)) {
++                        println!("send failed: {e}");
++                    }
++                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
++                    let (mut frames, mut reports) = (0u32, 0u32);
++                    let mut last: Option<Vec<u8>> = None;
++                    while std::time::Instant::now() < deadline {
++                        match browser.poll(std::time::Duration::from_millis(200)) {
++                            Ok(events) => {
++                                for event in events {
++                                    match event {
++                                        skyward_browser::Event::Frame { sequence, .. } => {
++                                            frames += 1;
++                                            last = Some(browser.frame(sequence).to_vec());
++                                        }
++                                        other => {
++                                            if reports < 20 {
++                                                println!("event {other:?}");
++                                                reports += 1;
++                                            }
++                                        }
++                                    }
++                                }
++                            }
++                            Err(e) => {
++                                println!("poll failed: {e}");
++                                break;
++                            }
++                        }
++                    }
++                    if let (Some(path), Some(bytes)) = (frame, &last) {
++                        std::fs::write(&path, bytes)?;
++                        println!("frame written {} bytes to {}", bytes.len(), path.display());
++                    }
++                    println!("frames {frames} progress={} uri={}", browser.state().progress, browser.state().uri);
++                }
++                Err(e) => println!("browser failed: {e}"),
++            }
++            Ok(())
++        }
++        #[cfg(target_os = "android")]
+         Cmd::Clock => {
+             let ms = skyward_sys::clock::set_from_rtc()?;
+             let china = skyward_ui::app::listed(skyward_ui::app::FIRST_ZONE).context("the first zone is one listed")?;
+@@ -828,7 +938,14 @@ fn recovery() -> Result<()> {
                  programs.extend(prepare(&cfg, booted_slot()?)?);
              }
              let root = Path::new("/");
@@ -781,7 +901,7 @@ index 8410434..a2d9d90 100644
      file.sync_all().with_context(|| format!("write {WRITING}"))?;
      fs::rename(WRITING, FILE).with_context(|| format!("move {WRITING} over {FILE}"))?;
 diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
-index 06374c8..fb31441 100644
+index 06374c8..9e0a2eb 100644
 --- a/crates/skyward/src/ui.rs
 +++ b/crates/skyward/src/ui.rs
 @@ -1,4 +1,5 @@
@@ -1045,7 +1165,7 @@ index 06374c8..fb31441 100644
      /// The install the system asked for, until the data partition it is in
      /// opens, or the user whose own files hold it unlocks them.
      pending: Option<Pending>,
-@@ -1235,6 +1391,23 @@ struct Pages<'a> {
+@@ -1235,6 +1391,29 @@ struct Pages<'a> {
      /// Asking GitHub for Skyward's newest release, and updating to it.
      skyward_checker: Option<updates::Worker>,
      skyward_updater: Option<updates::Worker>,
@@ -1066,10 +1186,16 @@ index 06374c8..fb31441 100644
 +    web_worker: Option<WebWorker>,
 +    /// The page asked for the engine and is waiting for its runtime.
 +    web_pending: bool,
++    /// When the newest engine frame was handed to the page. The panel is
++    /// drawn at most thirty times a second, so a frame arriving sooner waits
++    /// for a later turn instead of being replaced before it is seen.
++    web_shown: Instant,
++    /// The newest engine frame not yet drawn, when the rate limit held it.
++    web_frame_pending: Option<u32>,
      /// The terminal page's shell, from when the page first asks for one.
      shell: Option<pty::Shell>,
      /// The USB drive plugged in, looked for each second.
-@@ -1417,7 +1590,6 @@ impl<'a> Pages<'a> {
+@@ -1417,7 +1596,6 @@ impl<'a> Pages<'a> {
              read_at,
              asked: None,
              blanked: false,
@@ -1077,7 +1203,7 @@ index 06374c8..fb31441 100644
              fastboot,
              port_at,
              transfer,
-@@ -1428,6 +1600,7 @@ impl<'a> Pages<'a> {
+@@ -1428,6 +1606,7 @@ impl<'a> Pages<'a> {
              leave_at: None,
              request,
              installer: None,
@@ -1085,7 +1211,7 @@ index 06374c8..fb31441 100644
              pending: None,
              rescue_leaves: None,
              eraser: None,
-@@ -1450,6 +1623,15 @@ impl<'a> Pages<'a> {
+@@ -1450,6 +1629,17 @@ impl<'a> Pages<'a> {
              downloader: None,
              skyward_checker: None,
              skyward_updater: None,
@@ -1098,10 +1224,12 @@ index 06374c8..fb31441 100644
 +            browser: None,
 +            web_worker: None,
 +            web_pending: false,
++            web_shown: Instant::now(),
++            web_frame_pending: None,
              shell: None,
              plugged: None,
              seen: None,
-@@ -1573,6 +1755,27 @@ impl<'a> Pages<'a> {
+@@ -1573,6 +1763,27 @@ impl<'a> Pages<'a> {
              });
              self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
          }
@@ -1129,7 +1257,7 @@ index 06374c8..fb31441 100644
          self.scanned_at = Instant::now();
          self.app.state.update_server = cfg.update.is_some();
          self.drive_at = Instant::now();
-@@ -1604,6 +1807,11 @@ impl<'a> Pages<'a> {
+@@ -1604,6 +1815,11 @@ impl<'a> Pages<'a> {
              self.app.set_fastboot(running, link);
              self.port_at = Instant::now();
          }
@@ -1141,7 +1269,7 @@ index 06374c8..fb31441 100644
          let (lit, shown) = self.show(now)?;
          self.wait(sleeper, uevents, now, lit, shown)?;
          let now = monotonic_ms();
-@@ -1635,6 +1843,11 @@ impl<'a> Pages<'a> {
+@@ -1635,6 +1851,11 @@ impl<'a> Pages<'a> {
          self.updates_told(now)?;
          self.skyward_told(now)?;
          self.decrypt_told(now)?;
@@ -1153,7 +1281,7 @@ index 06374c8..fb31441 100644
          self.shell_told()?;
          self.take_in(drive_told, now)?;
          self.offer_storage(now)
-@@ -1753,18 +1966,11 @@ impl<'a> Pages<'a> {
+@@ -1753,18 +1974,11 @@ impl<'a> Pages<'a> {
              // Lit, a panel that came on again switches to its fastest
              // refresh.
              self.surface.speed_up()?;
@@ -1176,7 +1304,7 @@ index 06374c8..fb31441 100644
          Ok((panel.is_some(), shown))
      }
  
-@@ -1780,9 +1986,10 @@ impl<'a> Pages<'a> {
+@@ -1780,9 +1994,10 @@ impl<'a> Pages<'a> {
          // gets at least a millisecond.
          let floor = if shown { 0 } else { 1 };
          let until_due = self.app.deadline(now).map(|d| d.saturating_sub(now) as i32);
@@ -1190,7 +1318,7 @@ index 06374c8..fb31441 100644
          sleeper.allow(self.may_sleep()?);
          let mut fds = vec![self.inputs.fd(), uevents.fd(), sleeper.fd()];
          if let Some(i) = &self.installer {
-@@ -1924,6 +2131,18 @@ impl Pages<'_> {
+@@ -1924,6 +2139,18 @@ impl Pages<'_> {
                  Told::Reboot(target) => self.rescue_leaves = Some(rescue_target(target)),
                  _ => {}
              }
@@ -1209,7 +1337,7 @@ index 06374c8..fb31441 100644
              self.app.install(ev, now);
              if finished {
                  self.installer = None;
-@@ -2367,6 +2586,14 @@ impl Pages<'_> {
+@@ -2367,6 +2594,14 @@ impl Pages<'_> {
                  self.closed = opening.closed;
                  show_closed(&mut self.app, &self.closed)?;
                  follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
@@ -1224,7 +1352,7 @@ index 06374c8..fb31441 100644
              }
              decrypt::Ended::Opened(Err(why)) => {
                  skyward_sys::kmsg(&format!("the data partition stays closed: {why}"))?;
-@@ -2382,6 +2609,9 @@ impl Pages<'_> {
+@@ -2382,6 +2617,9 @@ impl Pages<'_> {
              decrypt::Ended::Unlocked(Ok(still)) => {
                  self.closed = still;
                  show_closed(&mut self.app, &self.closed)?;
@@ -1234,7 +1362,7 @@ index 06374c8..fb31441 100644
              }
              decrypt::Ended::Unlocked(Err(why)) => {
                  skyward_sys::kmsg(&format!("what was entered did not open the user's files: {why}"))?;
-@@ -2412,6 +2642,121 @@ impl Pages<'_> {
+@@ -2412,6 +2650,121 @@ impl Pages<'_> {
          Ok(())
      }
  
@@ -1356,7 +1484,7 @@ index 06374c8..fb31441 100644
      /// What the terminal's shell wrote, and its end.
      fn shell_told(&mut self) -> Result<()> {
          let Some(sh) = &mut self.shell else { return Ok(()) };
-@@ -2495,12 +2840,142 @@ impl Pages<'_> {
+@@ -2495,11 +2848,149 @@ impl Pages<'_> {
              };
              // What the pages ask for in answer to the work done goes on
              // after it.
@@ -1387,7 +1515,7 @@ index 06374c8..fb31441 100644
 +                self.app.web_failed(format!("{e:#}"));
 +                self.browser = None;
 +                return;
-+            }
+             }
 +        };
 +        let mut closed = false;
 +        let mut newest = None;
@@ -1423,17 +1551,25 @@ index 06374c8..fb31441 100644
 +                    closed = true;
 +                    self.app.web_closed(reason);
 +                }
-             }
-         }
++            }
++        }
 +        if let Some(sequence) = newest {
-+            let (w, h) = host.frame_size();
-+            if (w, h) == (FRAME_WIDTH, FRAME_HEIGHT) {
-+                let pixels = host.frame(sequence).to_vec();
-+                self.app.web_frame(WebFrame { sequence, pixels });
++            self.web_frame_pending = Some(sequence);
++        }
++        if let Some(sequence) = self.web_frame_pending {
++            if self.web_shown.elapsed() >= std::time::Duration::from_millis(33) {
++                let (w, h) = host.frame_size();
++                if (w, h) == (FRAME_WIDTH, FRAME_HEIGHT) {
++                    let pixels = host.frame(sequence).to_vec();
++                    self.app.web_frame(WebFrame { sequence, pixels });
++                    self.web_shown = Instant::now();
++                }
++                self.web_frame_pending = None;
 +            }
 +        }
 +        if closed {
 +            self.browser = None;
++            self.web_frame_pending = None;
 +        }
 +    }
 +
@@ -1499,11 +1635,10 @@ index 06374c8..fb31441 100644
 +        while let Some(fx) = queue.pop_front() {
 +            eprintln!("effect {fx:?}");
 +            queue.extend(self.effect(fx, now)?);
-+        }
+         }
          Ok(())
      }
- 
-@@ -2583,6 +3058,56 @@ impl Pages<'_> {
+@@ -2583,6 +3074,56 @@ impl Pages<'_> {
                  }
              }
              Effect::InstallSystem { size } => self.installer.as_ref().context("no installer holds a system")?.install_system(size),
@@ -1560,7 +1695,7 @@ index 06374c8..fb31441 100644
              // The decrypt page shows meanwhile that the work is
              // under way, and takes nothing more until it is done.
              Effect::OpenData => {
-@@ -2641,13 +3166,42 @@ impl Pages<'_> {
+@@ -2641,13 +3182,42 @@ impl Pages<'_> {
                  wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0 })
              }
              Effect::LeaveWlan => wlan_worker(&self.wlan)?.send(wlan::Command::Leave),
@@ -1604,7 +1739,7 @@ index 06374c8..fb31441 100644
                  self.skyward_checker = Some(updates::Worker::start(task, self.servers.clone())?);
              }
              // The zip goes into the recovery's own folder, which is
-@@ -2656,11 +3210,18 @@ impl Pages<'_> {
+@@ -2656,11 +3226,18 @@ impl Pages<'_> {
              Effect::UpdateSkyward(build) => {
                  ensure!(self.skyward_updater.is_none(), "Skyward is being updated already");
                  ensure!(self.installer.is_none(), "an installer is running already");
@@ -1624,7 +1759,7 @@ index 06374c8..fb31441 100644
              Effect::StopSkywardUpdate => self.skyward_updater.as_ref().context("Skyward is not being updated")?.stop(),
              // Logs that cannot be saved are the page's to report;
              // the recovery carries on.
-@@ -2719,6 +3280,129 @@ impl Pages<'_> {
+@@ -2719,6 +3296,129 @@ impl Pages<'_> {
              }
              Effect::EnterRecovery => self.enter_recovery()?,
              Effect::FileTransfer(on) => self.file_transfer(on, now)?,
@@ -1754,7 +1889,7 @@ index 06374c8..fb31441 100644
          }
          Ok(Vec::new())
      }
-@@ -3052,3 +3736,472 @@ impl Pages<'_> {
+@@ -3052,3 +3752,472 @@ impl Pages<'_> {
          Ok(())
      }
  }
@@ -2306,10 +2441,42 @@ index b5f0dae..5672f5f 100644
          let next = skyward_vab::boot::next_slot().context("ask which slot starts next")?;
          Ok((image, upgrade::slots(dir, next)?))
 diff --git a/crates/skyward/src/wlan.rs b/crates/skyward/src/wlan.rs
-index 734a499..cacac9c 100644
+index 734a499..9d2b1ec 100644
 --- a/crates/skyward/src/wlan.rs
 +++ b/crates/skyward/src/wlan.rs
-@@ -640,7 +640,20 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
+@@ -97,6 +97,23 @@ pub struct Worker {
+     worker: worker::Worker<Report>,
+ }
+ 
++/// Put the network's DNS servers where the rest of the system, and the
++/// browser's jail, expect them: `/etc/resolv.conf`.
++fn write_resolv_conf(dns: &[Ipv4Addr]) {
++    let mut text = String::new();
++    for server in dns {
++        text.push_str("nameserver ");
++        text.push_str(&server.to_string());
++        text.push('\n');
++    }
++    if let Err(e) = fs::write("/etc/resolv.conf", text) {
++        let _ = skyward_sys::kmsg(&format!("could not write /etc/resolv.conf: {e:#}"));
++    }
++    // The jail binds this file into the worker, which is another user: the
++    // recovery's umask would otherwise leave it root's alone.
++    let _ = fs::set_permissions("/etc/resolv.conf", fs::Permissions::from_mode(0o644));
++}
++
+ impl Worker {
+     /// Start the thread, with the WLAN off. `modules` are the folders the
+     /// driver's modules are found in, `libraries` the bundle of the vendor
+@@ -484,6 +501,7 @@ impl Station {
+             self.cfg.interface, lease.address, lease.mask, lease.router, lease.seconds, lease.renew
+         ));
+         *self.servers.lock().expect("the DNS servers are not held by a thread that panicked") = lease.dns.clone();
++        write_resolv_conf(&lease.dns);
+         let mut link = Link::new(&lease, r.mac);
+         // An address kept keeps how far its network was found to reach; a
+         // new one has it looked at.
+@@ -640,7 +658,20 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
              thread::sleep(Duration::from_millis(100));
          }
      }
@@ -2331,7 +2498,7 @@ index 734a499..cacac9c 100644
  }
  
  /// Put a file the driver asks for where the firmware loader looks. One the
-@@ -672,6 +685,21 @@ fn place(file: &Firmware) -> Result<()> {
+@@ -672,6 +703,21 @@ fn place(file: &Firmware) -> Result<()> {
      }
  }
  
@@ -2353,7 +2520,7 @@ index 734a499..cacac9c 100644
  /// Start the supplicant on the interface, and wait for its control socket.
  fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
      let home = Path::new(HOME);
-@@ -681,8 +709,29 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
+@@ -681,8 +727,29 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
      std::os::unix::fs::chown(&sockets, Some(WIFI), Some(WIFI)).with_context(|| format!("give {} to the supplicant", sockets.display()))?;
      fs::set_permissions(&sockets, fs::Permissions::from_mode(0o770)).with_context(|| format!("keep {} to the supplicant", sockets.display()))?;
      let settings = home.join("wpa_supplicant.conf");
@@ -2385,7 +2552,7 @@ index 734a499..cacac9c 100644
      fs::set_permissions(&settings, fs::Permissions::from_mode(0o644)).with_context(|| format!("open {} to the supplicant", settings.display()))?;
      let socket = sockets.join(&cfg.interface);
      // One an earlier run left would answer nothing.
-@@ -693,16 +742,23 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
+@@ -693,16 +760,23 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
      if let Some(dir) = libraries {
          path.push(dir.to_string_lossy().into_owned());
      }

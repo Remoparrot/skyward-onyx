@@ -522,3 +522,14 @@ When the hardware test happens, the first three commands to run are
 `sandbox::diagnose()` (does the jail exist), `Browser::open` followed by one
 `poll` with a 5 s timeout (does the worker say hello), and a `blit_argb` of
 `aera://test` (does anything appear).
+
+
+## 9. v0.5.1-*.2 的浏览器改动（2026-12-02，vermeer 真机验证）
+
+- **紧凑顶栏**：页面从状态栏下开始，`× ‹ › [地址栏] 刷新` 覆盖在页面上；手指落到页面即收栏（不位移页面），点顶部 26dp 条再出现。地址栏截断显示 URL 尾部，点它弹键盘。
+- **满宽**：键盘弹起时页面保持满宽、由键盘遮住底部，不再缩成窄条。
+- **帧率**：`Pages::web_poll` 上限 30fps，且只取最新 sequence；空闲 CPU 从约 35% 降到 3.5%。
+- **字体**：`/skyward/MiSansVF.ttf` 由 `Config::with_font` 绑进 jail 的 `/usr/share/fonts/skyward/MiSansVF.ttf`，中文页面不再豆腐块。
+- **fuxi hook**：从 `skyward_rec_fuxi.img`（小米 13）的 `system/bin/recovery` 中提取内嵌的 `libskyward_wpe_hook.so`（5,200 B，ELF DYN AArch64，`dlsym` 取 WebKit 符号），随镜像放到 `skyward/libskyward_wpe_hook.so`；`Host::open` 检测到后 `Config::with_hook`，jail 把它绑到 `/usr/lib/libskyward_wpe_hook.so` 并 `LD_PRELOAD`。实测：UA 变成 hook 里的小米 13 串，`application/octet-stream` 导航转为 Download 事件。
+- **已知缺口**：下载文件在浏览器关闭后会被 worker 清理，页面还没有下载列表；hook 的 UA 固定为 2211133G。
+- **onyx 状态**：与 vermeer 同一份代码，未在 onyx 上刷入验证。

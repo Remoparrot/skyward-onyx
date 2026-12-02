@@ -25,7 +25,8 @@ SHIM="${SHIM:-$ROOT/build/phone/wpa-aidl-shim.so}"
 ROOT_ASSETS="${ROOT_ASSETS:-$ROOT/assets/root}"
 
 for f in "$STOCK" "$SKYWARD_BIN" "$SYSTEM_INIT" "$PACK" "$FONT" "$MONO" "$MONO_LICENSE" \
-         "$ROOT_ASSETS/kptools" "$ROOT_ASSETS/kpimg" "$ROOT_ASSETS/sukisu-nova.apk"; do
+         "$ROOT_ASSETS/kptools" "$ROOT_ASSETS/kpimg" "$ROOT_ASSETS/sukisu-nova.apk" \
+         "$ROOT_ASSETS/libskyward_wpe_hook.so"; do
   if [[ ! -f "$f" ]]; then
     echo "缺少输入：$f" >&2
     exit 1
@@ -49,6 +50,7 @@ echo "==> 打镜像"
   ${SHIM:+--extra "skyward/wpa-aidl-shim.so=$SHIM"} \
   --extra "skyward/kptools=$ROOT_ASSETS/kptools" \
   --extra "skyward/kpimg=$ROOT_ASSETS/kpimg" \
+  --extra "skyward/libskyward_wpe_hook.so=$ROOT_ASSETS/libskyward_wpe_hook.so" \
   --extra "skyward/sukisu-nova.apk=$ROOT_ASSETS/sukisu-nova.apk" \
   --out "$OUT"
 

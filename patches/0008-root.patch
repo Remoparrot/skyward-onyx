@@ -1,9 +1,9 @@
 diff --git a/crates/skyward/src/root.rs b/crates/skyward/src/root.rs
 new file mode 100644
-index 0000000..9703016
+index 0000000..db44cd0
 --- /dev/null
 +++ b/crates/skyward/src/root.rs
-@@ -0,0 +1,2389 @@
+@@ -0,0 +1,2806 @@
 +//! One-click Root: patch the boot slot's kernel with KernelPatch's `kptools`,
 +//! keep the superkey that the patch obeys, and seed the SukiSU Nova manager
 +//! into `/data/app` for the package manager to take over on the next boot.
@@ -19,7 +19,11 @@ index 0000000..9703016
 +//! * `/skyward/kptools` — SukiSU Nova's `libkptools.so` renamed, executable.
 +//! * `/skyward/kpimg` — the kernel patch image paired with it.
 +//! * `/skyward/sukisu-nova.apk` — the manager to install, byte for byte the
-+//!   one the repository keeps in `assets/root/`.
++//!   one the repository keeps in `assets/root/`. The APK also carries the
++//!   `ksud` the KernelSU path runs: phones with an `init_boot` partition are
++//!   rooted by patching it with the manager's own tool, exactly as the
++//!   manager does, and the `kptools`/`kpimg` pair only serves phones whose
++//!   kernel lives in `boot`.
 +//!
 +//! The workspaces (`/data/skyward/root`, or `/cache/skyward/root` when data
 +//! has not been opened) hold the boot backups, the superkey and a JSON report
@@ -45,6 +49,10 @@ index 0000000..9703016
 +pub const KPIMG: &str = "/skyward/kpimg";
 +/// The manager APK the packer copies into the ramdisk.
 +pub const MANAGER_APK: &str = "/skyward/sukisu-nova.apk";
++/// The APK entry that holds `ksud`, the manager's own boot-patch tool. The
++/// manager's build renames the library; the APK's length and hash fix which
++/// build it is, so the entry name is stable for the packaged APK.
++pub const KSUD_ENTRY: &str = "lib/arm64-v8a/liblaapkjdiji.so";
 +/// Where the phone names its partitions.
 +pub const BY_NAME: &str = "/dev/block/by-name";
 +/// Root's workspace while `/data` is open.
@@ -91,6 +99,8 @@ index 0000000..9703016
 +/// kpimg's leading bytes; the bundled file may carry its own but they are
 +/// the same for the KernelPatch the tools and image are built from.
 +const KP_MAGIC: &[u8; 8] = b"KP1158\0\0";
++/// The cpio entry a KernelSU-patched ramdisk carries.
++const KSU_MARKER: &[u8] = b"kernelsu.ko";
 +/// An uncompressed arm64 `Image`'s magic, at offset 56 of the kernel.
 +const ARM64_MAGIC: u32 = 0x644d_5241;
 +/// The prefix Android's package manager gives a random stage folder.
@@ -248,12 +258,19 @@ index 0000000..9703016
 +        self.missing.is_empty()
 +    }
 +
++    /// Whether this slot is an `init_boot` slot, which KernelSU's LKM roots,
++    /// rather than a `boot` slot, which KernelPatch roots.
++    pub fn kernel_su(&self) -> bool {
++        is_init_boot_path(&self.boot)
++    }
++
 +    /// A short phrase for a screen to show beside the slot.
 +    pub fn summary(&self) -> String {
 +        match self.state {
 +            State::Unpatched => "ready to root".to_string(),
 +            State::Patched => match &self.kpatch {
 +                Some(k) if k.version != "unknown" => format!("rooted with KernelPatch {}", k.version),
++                _ if self.kernel_su() => "rooted with KernelSU (LKM)".to_string(),
 +                _ => "rooted".to_string(),
 +            },
 +            State::Unsupported => self.reason.clone().unwrap_or_else(|| "unsupported boot image".to_string()),
@@ -503,6 +520,9 @@ index 0000000..9703016
 +pub fn inspect(ctx: &Context) -> Result<Inspection> {
 +    let suffix = current_suffix(ctx)?;
 +    let slot = suffix_letter(&suffix)?;
++    if let Some(boot) = init_boot_device(ctx, &slot) {
++        return inspect_kernel_su(ctx, slot, suffix, boot);
++    }
 +    let (boot, _name) = boot_device(ctx, &slot)?;
 +    let size = partition_size(&boot)?;
 +    let missing = missing_tools(ctx);
@@ -583,15 +603,18 @@ index 0000000..9703016
 +/// Say what [`enable`] would do without writing anything.
 +pub fn plan(ctx: &Context, options: &Options) -> Result<Plan> {
 +    let first = inspect(ctx)?;
++    let kernel_su = first.kernel_su();
++    let what = if kernel_su { "KernelSU" } else { "KernelPatch" };
++    let partition = if kernel_su { "init_boot" } else { "boot" };
 +    ensure!(
 +        first.state != State::Patched,
-+        "boot_{} already carries KernelPatch ({}); disable Root first",
++        "{partition}_{} already carries {what} ({}); disable Root first",
 +        first.slot,
 +        first.summary()
 +    );
 +    ensure!(
 +        first.state == State::Unpatched,
-+        "boot_{} cannot take KernelPatch: {}",
++        "{partition}_{} cannot take {what}: {}",
 +        first.slot,
 +        first.reason.as_deref().unwrap_or("unsupported boot image")
 +    );
@@ -603,26 +626,35 @@ index 0000000..9703016
 +        let second = inspect(&other_ctx)?;
 +        ensure!(
 +            second.state != State::Patched,
-+            "boot_{} already carries KernelPatch; disable Root on it first",
++            "{partition}_{} already carries {what}; disable Root on it first",
 +            second.slot
 +        );
 +        ensure!(
 +            second.state == State::Unpatched,
-+            "boot_{} cannot take KernelPatch: {}",
++            "{partition}_{} cannot take {what}: {}",
 +            second.slot,
 +            second.reason.as_deref().unwrap_or("unsupported boot image")
 +        );
 +        slots.push(slot_plan(&second)?);
 +    }
-+    let mut missing = missing_tools(ctx);
-+    if !options.install_manager {
-+        missing.retain(|p| p != &ctx.apk);
-+    }
++    let missing = if kernel_su {
++        // The APK is what carries ksud, so the KernelSU path needs it even
++        // when no manager is wanted.
++        if ctx.apk.is_file() { Vec::new() } else { vec![ctx.apk.clone()] }
++    } else {
++        let mut missing = missing_tools(ctx);
++        if !options.install_manager {
++            missing.retain(|p| p != &ctx.apk);
++        }
++        missing
++    };
 +    let mut steps = vec![Step::Inspect];
 +    for _ in 0..slots.len() {
 +        steps.push(Step::BackUp);
 +    }
-+    steps.push(Step::Superkey);
++    if !kernel_su {
++        steps.push(Step::Superkey);
++    }
 +    for _ in 0..slots.len() {
 +        steps.push(Step::Patch);
 +        steps.push(Step::Verify);
@@ -639,12 +671,22 @@ index 0000000..9703016
 +pub fn enable(ctx: &Context, options: &Options, progress: &mut dyn FnMut(RootStage)) -> Result<Outcome> {
 +    progress(RootStage::Inspecting);
 +    let plan = plan(ctx, options)?;
++    let kernel_su = plan.slots.first().is_some_and(|slot| is_init_boot_path(&slot.boot));
 +    if !plan.missing.is_empty() {
++        if kernel_su {
++            bail!(
++                "one-click Root is not packaged: {} missing. The packer must copy the repository's assets/root/sukisu-nova.apk into the ramdisk's /skyward folder: it carries ksud, the tool that patches init_boot",
++                list_paths(&plan.missing)
++            );
++        }
 +        bail!(
 +            "one-click Root is not packaged: {} missing. The packer must copy the repository's assets/root/kptools, assets/root/kpimg and assets/root/sukisu-nova.apk into the ramdisk's /skyward folder{}",
 +            list_paths(&plan.missing),
 +            if options.install_manager { "" } else { " (the APK only when the manager is wanted)" }
 +        );
++    }
++    if kernel_su {
++        return enable_kernel_su(ctx, options, &plan, progress);
 +    }
 +    if options.install_manager {
 +        ensure!(
@@ -681,7 +723,12 @@ index 0000000..9703016
 +            slot.kernel_size,
 +            header.kernel_size
 +        );
-+        check_kernel(ctx, &backup).with_context(|| format!("check boot_{}'s kernel", slot.slot))?;
++        if let Err(e) = check_kernel(ctx, &backup) {
++            notes.push(format!(
++                "kptools -d could not read boot_{}'s kallsyms (CONFIG_KALLSYMS_ALL=n); patching continues: {e:#}",
++                slot.slot
++            ));
++        }
 +        backups.push((slot.clone(), backup, sha));
 +    }
 +
@@ -765,6 +812,247 @@ index 0000000..9703016
 +    })
 +}
 +
++/// Root a phone whose kernel lives in `boot` by patching the ramdisk in
++/// `init_boot` with the manager's own `ksud`: the same thing SukiSU Nova does
++/// when the user asks it to patch an image, run from recovery without a
++/// manager prompt.
++fn enable_kernel_su(
++    ctx: &Context,
++    options: &Options,
++    plan: &Plan,
++    progress: &mut dyn FnMut(RootStage),
++) -> Result<Outcome> {
++    if options.install_manager {
++        ensure!(
++            ctx.data_app.is_dir(),
++            "the data partition is not open ({} is missing); open it before enabling Root with the manager",
++            ctx.data_app.display()
++        );
++        verify_manager_apk(ctx)?;
++    }
++    fs::create_dir_all(&ctx.root).with_context(|| format!("make the workspace {}", ctx.root.display()))?;
++    set_mode(&ctx.root, ROOT_DIR_MODE)?;
++
++    progress(RootStage::Patching);
++    let ksud = extract_ksud(ctx)?;
++    let ksud_version = run_tool(
++        &ksud,
++        &[OsString::from("--version")],
++        None,
++        &ctx.root.join("tmp"),
++        ctx.timeout,
++    )
++    .map(|stdout| stdout.lines().next().unwrap_or_default().trim().to_string())
++    .unwrap_or_default();
++
++    let mut notes = Vec::new();
++    let mut backups: Vec<(SlotPlan, PathBuf, String)> = Vec::new();
++    let mut patched_sha256 = Vec::new();
++    let mut done_slots = Vec::new();
++    for slot in &plan.slots {
++        progress(RootStage::BackingUp { done: 0, total: slot.size });
++        let backup = init_boot_backup_path(&ctx.root, &slot.slot);
++        let backup_sha = backup_boot(&slot.boot, &backup, slot.size, progress)
++            .with_context(|| format!("back up init_boot_{} to {}", slot.slot, backup.display()))?;
++
++        let scratch = ctx.root.join(format!("ksud-{}-{}", slot.slot, std::process::id()));
++        let _ = fs::remove_dir_all(&scratch);
++        fs::create_dir_all(&scratch).with_context(|| format!("make {}", scratch.display()))?;
++        let patched = scratch.join("init_boot.img");
++        progress(RootStage::Patching);
++        let verified = run_ksud_boot_patch(&ksud, &backup, &scratch, ctx)
++            .with_context(|| format!("patch init_boot_{}", slot.slot))
++            .and_then(|()| {
++                progress(RootStage::Verifying);
++                verify_kernel_su_patched(&patched, slot)
++            });
++        let (len, sha) = match verified {
++            Ok(done) => done,
++            Err(e) => {
++                let _ = fs::remove_dir_all(&scratch);
++                return Err(e);
++            }
++        };
++
++        progress(RootStage::Writing { done: 0, total: len });
++        if let Err(e) = write_image(&patched, &slot.boot, len, progress) {
++            notes.push(restore_quietly(&ctx.root, slot, &backup, &backup_sha));
++            let _ = fs::remove_dir_all(&scratch);
++            return Err(e).with_context(|| format!("write init_boot_{}", slot.slot));
++        }
++        let readback = hash_region(&slot.boot, len)
++            .with_context(|| format!("read init_boot_{} back", slot.slot))?;
++        if readback != sha {
++            notes.push(restore_quietly(&ctx.root, slot, &backup, &backup_sha));
++            let _ = fs::remove_dir_all(&scratch);
++            bail!(
++                "init_boot_{} reads back {readback}, not the patched image's {sha}; the original image was written back",
++                slot.slot
++            );
++        }
++        let _ = fs::remove_dir_all(&scratch);
++        patched_sha256.push((slot.slot.clone(), sha));
++        done_slots.push(slot.slot.clone());
++        backups.push((slot.clone(), backup, backup_sha));
++    }
++
++    let manager = if options.install_manager {
++        progress(RootStage::InstallingManager { done: 0, total: MANAGER_APK_LEN });
++        Some(install_manager(ctx, progress).with_context(|| "install the SukiSU Nova manager")?)
++    } else {
++        None
++    };
++
++    progress(RootStage::Recording);
++    let boots = backups
++        .iter()
++        .zip(&patched_sha256)
++        .map(|((slot, backup, backup_sha), (_, patched_sha))| {
++            (slot.slot.clone(), backup.clone(), backup_sha.clone(), patched_sha.clone())
++        })
++        .collect::<Vec<_>>();
++    let report = ctx.root.join("last.json");
++    match write_report_kernel_su(ctx, &ksud_version, &boots, manager.as_ref()) {
++        Ok(written) => notes.push(format!("the job's report is in {}", written.display())),
++        Err(e) => notes.push(format!("could not write {}: {e:#}", report.display())),
++    }
++    notes.push(
++        "restart the phone, then open SukiSU Nova once: it finishes its own setup and asks for Root permission".to_string(),
++    );
++    progress(RootStage::Done);
++    Ok(Outcome {
++        slots: done_slots,
++        backups: backups.iter().map(|(_, path, _)| path.clone()).collect(),
++        superkey: String::new(),
++        superkey_path: PathBuf::new(),
++        superkey_created: false,
++        manager,
++        patched_sha256,
++        kptools_version: ksud_version,
++        report,
++        notes,
++        reboot_required: true,
++    })
++}
++
++/// Extract the manager's `ksud` from the packaged APK into the workspace.
++fn extract_ksud(ctx: &Context) -> Result<PathBuf> {
++    let path = ctx.root.join("ksud");
++    let tmp = tmp_path(&path);
++    let result = (|| -> Result<()> {
++        let file = File::open(&ctx.apk).with_context(|| format!("open {}", ctx.apk.display()))?;
++        let mut apk = zip::ZipArchive::new(file).with_context(|| format!("read {} as a zip", ctx.apk.display()))?;
++        let mut entry = apk
++            .by_name(KSUD_ENTRY)
++            .with_context(|| format!("{} does not carry {KSUD_ENTRY}", ctx.apk.display()))?;
++        let mut sink = create_file(&tmp)?;
++        io::copy(&mut entry, &mut sink).with_context(|| format!("extract {KSUD_ENTRY}"))?;
++        sink.sync_all().with_context(|| format!("flush {}", tmp.display()))?;
++        drop(sink);
++        ensure!(
++            fs::metadata(&tmp).with_context(|| format!("measure {}", tmp.display()))?.len() > 0,
++            "the APK's ksud is empty"
++        );
++        set_mode(&tmp, 0o755)?;
++        replace(&tmp, &path)?;
++        Ok(())
++    })();
++    if result.is_err() {
++        let _ = fs::remove_file(&tmp);
++    }
++    result.map(|()| path)
++}
++
++/// Run `ksud boot-patch` on a backed-up init_boot image, naming the output
++/// `init_boot.img` in `out_dir`.
++fn run_ksud_boot_patch(ksud: &Path, input: &Path, out_dir: &Path, ctx: &Context) -> Result<()> {
++    let args = vec![
++        OsString::from("boot-patch"),
++        OsString::from("--boot"),
++        input.as_os_str().to_os_string(),
++        OsString::from("--partition"),
++        OsString::from("init_boot"),
++        OsString::from("--out"),
++        out_dir.as_os_str().to_os_string(),
++        OsString::from("--out-name"),
++        OsString::from("init_boot.img"),
++    ];
++    run_tool(ksud, &args, None, &ctx.root.join("tmp"), ctx.timeout).map(|_| ())
++}
++
++/// Check a KernelSU-patched init_boot image before it is written: the same
++/// size as the partition, a readable header, and `kernelsu.ko` in its ramdisk.
++fn verify_kernel_su_patched(path: &Path, slot: &SlotPlan) -> Result<(u64, String)> {
++    let size = fs::metadata(path).with_context(|| format!("measure {}", path.display()))?.len();
++    ensure!(
++        size == slot.size,
++        "the patched image is {size} bytes, not the {} bytes of init_boot_{}",
++        slot.size,
++        slot.slot
++    );
++    let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
++    let header = BootHeader::parse(&read_head(&mut f, path)?)
++        .with_context(|| format!("{} is not a boot image", path.display()))?;
++    ensure!(header.ramdisk_size > 0, "the patched image holds no ramdisk");
++    ensure!(
++        header.header_version == slot.header_version,
++        "the patched image's header version {} is not init_boot_{}'s {}",
++        header.header_version,
++        slot.slot,
++        slot.header_version
++    );
++    ensure!(
++        ramdisk_has_kernelsu(&mut f, &header)?,
++        "the patched image carries no kernelsu.ko; ksud did not patch it"
++    );
++    let (_, sha) = digest_file(path)?;
++    Ok((size, sha))
++}
++
++/// The workspace's backup of an init_boot slot.
++fn init_boot_backup_path(root: &Path, slot: &str) -> PathBuf {
++    root.join(format!("init_boot-{slot}.img.bak"))
++}
++
++/// Write the KernelSU job's report, naming the method and the ksud that ran.
++fn write_report_kernel_su(
++    ctx: &Context,
++    ksud_version: &str,
++    boots: &[(String, PathBuf, String, String)],
++    manager: Option<&Manager>,
++) -> Result<PathBuf> {
++    let mut text = String::from("{\n");
++    text.push_str(&format!("  \"at\": {},\n", now_secs()));
++    text.push_str(&format!("  \"package\": {},\n", json_string(&ctx.package)));
++    text.push_str("  \"method\": \"kernel-su-lkm\",\n");
++    text.push_str(&format!("  \"ksud_version\": {},\n", json_string(ksud_version)));
++    text.push_str("  \"boots\": [\n");
++    for (index, (slot, backup, backup_sha, patched_sha)) in boots.iter().enumerate() {
++        text.push_str(&format!(
++            "    {{\"slot\": {}, \"partition\": \"init_boot\", \"backup\": {}, \"backup_sha256\": {}, \"patched_sha256\": {}}}",
++            json_string(slot),
++            json_string(&backup.to_string_lossy()),
++            json_string(backup_sha),
++            json_string(patched_sha)
++        ));
++        text.push_str(if index + 1 == boots.len() { "\n" } else { ",\n" });
++    }
++    text.push_str("  ],\n");
++    match manager {
++        Some(manager) => text.push_str(&format!(
++            "  \"manager\": {{\"code\": {}, \"apk\": {}, \"sha256\": {}}},\n",
++            json_string(&manager.code.to_string_lossy()),
++            json_string(&manager.apk.to_string_lossy()),
++            json_string(&manager.sha256)
++        )),
++        None => text.push_str("  \"manager\": null,\n"),
++    }
++    text.push_str("  \"reboot_required\": true\n}\n");
++    let path = ctx.root.join("last.json");
++    write_atomic(&path, text.as_bytes(), 0o644).with_context(|| format!("write {}", path.display()))?;
++    Ok(path)
++}
++
 +/// Put the factory kernel back: the workspace's backup when there is one,
 +/// otherwise `kptools unpack`, `-u` and `repack`.
 +pub fn disable(ctx: &Context, which: Which, progress: &mut dyn FnMut(RootStage)) -> Result<DisableOutcome> {
@@ -779,17 +1067,54 @@ index 0000000..9703016
 +    let mut restored = Vec::new();
 +    let mut notes = Vec::new();
 +    for inspection in &inspections {
++        let partition = if inspection.kernel_su() { "init_boot" } else { "boot" };
 +        match inspection.state {
 +            State::Unpatched => {
-+                notes.push(format!("boot_{} carries no KernelPatch; nothing to restore", inspection.slot));
++                notes.push(format!("{partition}_{} carries no root patch; nothing to restore", inspection.slot));
 +                continue;
 +            }
 +            State::Unsupported => bail!(
-+                "boot_{} cannot be restored: {}",
++                "{partition}_{} cannot be restored: {}",
 +                inspection.slot,
 +                inspection.reason.as_deref().unwrap_or("unsupported boot image")
 +            ),
 +            State::Patched => {}
++        }
++        if inspection.kernel_su() {
++            let backup = init_boot_backup_path(&ctx.root, &inspection.slot);
++            ensure!(
++                backup.is_file(),
++                "no backup of init_boot_{} in {}; flash a factory init_boot image instead",
++                inspection.slot,
++                backup.display()
++            );
++            let (len, sha) = digest_file(&backup).with_context(|| format!("read the backup {}", backup.display()))?;
++            ensure!(
++                len == inspection.size,
++                "the backup {} holds {len} bytes, but init_boot_{} holds {}",
++                backup.display(),
++                inspection.slot,
++                inspection.size
++            );
++            progress(RootStage::Writing { done: 0, total: len });
++            write_image(&backup, &inspection.boot, len, progress)
++                .with_context(|| format!("restore init_boot_{}", inspection.slot))?;
++            let readback = hash_region(&inspection.boot, len)
++                .with_context(|| format!("read init_boot_{} back", inspection.slot))?;
++            ensure!(
++                readback == sha,
++                "init_boot_{} reads back {readback}, not {sha} from {}",
++                inspection.slot,
++                backup.display()
++            );
++            restored.push(Restore {
++                slot: inspection.slot.clone(),
++                boot: inspection.boot.clone(),
++                backup: Some(backup),
++                sha256: readback,
++                method: RestoreMethod::Backup,
++            });
++            continue;
 +        }
 +        let backup = backup_path(&ctx.root, &inspection.slot);
 +        let (image, scratch) = if backup.is_file() {
@@ -944,6 +1269,98 @@ index 0000000..9703016
 +        ctx.by_name.join(&wanted).display(),
 +        if seen.is_empty() { "no boot slots".to_string() } else { seen.join(", ") }
 +    )
++}
++
++/// The init_boot partition of a slot, when the phone has one. KernelSU's
++/// LKM lives there on phones whose boot partition holds only the kernel.
++fn init_boot_device(ctx: &Context, slot: &str) -> Option<PathBuf> {
++    let path = ctx.by_name.join(format!("init_boot_{slot}"));
++    // The links are block devices, which `is_file` does not count as files.
++    path.exists().then_some(path)
++}
++
++/// Whether a partition path is an init_boot slot.
++fn is_init_boot_path(path: &Path) -> bool {
++    path.file_name()
++        .map(|name| name.to_string_lossy().starts_with("init_boot_"))
++        .unwrap_or(false)
++}
++
++/// Read an init_boot slot and say whether KernelSU's LKM is already in its
++/// ramdisk.
++fn inspect_kernel_su(ctx: &Context, slot: String, suffix: String, boot: PathBuf) -> Result<Inspection> {
++    let size = partition_size(&boot)?;
++    let missing = if ctx.apk.is_file() { Vec::new() } else { vec![ctx.apk.clone()] };
++    let mut f = File::open(&boot).with_context(|| format!("open {}", boot.display()))?;
++    let head = read_head(&mut f, &boot)?;
++    let unsupported = |header: Option<BootHeader>, reason: String| Inspection {
++        slot: slot.clone(),
++        suffix: suffix.clone(),
++        boot: boot.clone(),
++        size,
++        header,
++        state: State::Unsupported,
++        kpatch: None,
++        missing: missing.clone(),
++        reason: Some(reason),
++    };
++    let header = match BootHeader::parse(&head) {
++        Ok(header) => header,
++        Err(e) => return Ok(unsupported(None, format!("{e:#}"))),
++    };
++    if header.ramdisk_size == 0 {
++        return Ok(unsupported(
++            Some(header),
++            "the init_boot image holds no ramdisk; KernelSU's LKM has nothing to patch".to_string(),
++        ));
++    }
++    if header.kernel_offset + u64::from(header.kernel_size) + u64::from(header.ramdisk_size) > size {
++        return Ok(unsupported(
++            Some(header),
++            format!(
++                "the header puts a {} byte ramdisk past the partition's {size} bytes",
++                header.ramdisk_size
++            ),
++        ));
++    }
++    let patched = match ramdisk_has_kernelsu(&mut f, &header) {
++        Ok(patched) => patched,
++        Err(e) => return Ok(unsupported(Some(header), format!("{e:#}"))),
++    };
++    Ok(Inspection {
++        slot,
++        suffix,
++        boot,
++        size,
++        header: Some(header),
++        state: if patched { State::Patched } else { State::Unpatched },
++        kpatch: None,
++        missing,
++        reason: None,
++    })
++}
++
++/// Whether the ramdisk at the header's offset carries `kernelsu.ko`. The
++/// manager compresses it as an LZ4 frame; a plain cpio archive is accepted
++/// too, and anything else is an error rather than a guess.
++fn ramdisk_has_kernelsu(f: &mut File, header: &BootHeader) -> Result<bool> {
++    let start = header.kernel_offset + u64::from(header.kernel_size);
++    f.seek(SeekFrom::Start(start)).with_context(|| "seek to the ramdisk")?;
++    let mut data = vec![0u8; header.ramdisk_size as usize];
++    f.read_exact(&mut data).with_context(|| "read the ramdisk")?;
++    let mut plain = Vec::new();
++    match lz4_flex::frame::FrameDecoder::new(&data[..]).read_to_end(&mut plain) {
++        Ok(_) => Ok(contains_bytes(&plain, KSU_MARKER)),
++        Err(_) if data.starts_with(b"070701") || data.starts_with(b"070702") => {
++            Ok(contains_bytes(&data, KSU_MARKER))
++        }
++        Err(e) => bail!("the ramdisk is neither an LZ4 frame nor a plain cpio archive: {e}"),
++    }
++}
++
++/// Whether `haystack` contains `needle`.
++fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
++    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
 +}
 +
 +/// The phone's partition size in bytes, from the block device when the

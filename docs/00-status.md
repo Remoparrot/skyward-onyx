@@ -2,10 +2,10 @@
 
 > 状态：**现行**
 > 最后更新：2026-12-02
-> 对应版本：`v0.5.1-onyx.1`
+> 对应版本：`v0.5.1-onyx.2`
 > 上游基线：`kirklin/skyward` @ `43ec6da`（v0.5.1）+ 9 个补丁
 > 设备：Redmi Turbo 4 Pro（`onyx`）· 构建底包 OS4.0.2.0.XOLCNXM（Android 17）；真机系统已到 OS4.0.4.0.XOLCNXM
-> 结论：**镜像已构建、镜像结构已校验，尚未在真机刷入**
+> 结论：**镜像已构建、结构已校验；浏览器修复在 K70 同源验证，onyx 未刷入**
 
 ---
 
@@ -13,16 +13,16 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `v0.5.1-onyx.1`（上游 v0.5.1 + 9 个补丁：产物解包、机型表、官方卡刷包/自定义源、安装页、UI、运行时、Root、浏览器、文档） |
+| 版本 | `v0.5.1-onyx.2`（上游 v0.5.1 + 9 个补丁：产物解包、机型表、官方卡刷包/自定义源、安装页、UI、运行时、Root、浏览器、文档） |
 | 构建日期 | 2026-12-02 |
-| 镜像 | `skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
-| 镜像 SHA-256 | `3e98fa5794c21f54808b75c8c6716a7677867d823917852527fcfc3b561b6775` |
-| ramdisk | 62,952,659 字节（LZ4） |
-| 内含 skyward / system-init | 本版未单独记录（与 vermeer 同源，镜像结构已校验） |
+| 镜像 | `skyward-v0.5.1-onyx.2-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
+| 镜像 SHA-256 | `0b7ea92a90fe33ebc1f5707a00d5092774ff841d9f9333e769123970c8abdcac` |
+| ramdisk | 62,977,913 字节（LZ4） |
+| 内含 skyward / system-init | 11,801,552 · `799a720f9b57bd5d40b48c780b140594e368939f8cc64f98f35291a701bfc934` / 1,037,928 · `23c857770ef035ebb6ccdd99ecd44cc2cb46f896035616dee1f2785b043bfe73` |
 | 原厂 recovery | `recovery-stock-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 · `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
 | 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 0001–0010（9 个，无 0005） |
-| Root 资产 | `assets/root/`：`kptools` + `kpimg` + `sukisu-nova.apk`（12,016,450 字节），构建时打进 ramdisk |
-| 真机 | ⏳ **未刷入**。最近一次真机验证是 `v0.3.1-onyx.4`（2026-11-19，上游 `bd34c05`）；0.5.1 只做了编译与镜像结构校验 |
+| Root 资产 | `assets/root/`：`kptools` + `kpimg` + `sukisu-nova.apk`（12,016,450 字节）+ `libskyward_wpe_hook.so`（5,200 字节），构建时打进 ramdisk |
+| 真机 | ⏳ **未在 onyx 刷入**（无设备）。同源代码在 K70 上验证了浏览器；onyx 最近一次真机仍是 `v0.3.1-onyx.4`（2026-11-19，上游 `bd34c05`） |
 
 > 发布资产在 [Releases](https://github.com/Remoparrot/skyward-onyx/releases)；仓库内只有源码、补丁、配置和文档。
 >
@@ -44,6 +44,7 @@
 | v0.3.1-onyx.1 | `27fbfc1c…cf5f` | 上游同步到 v0.3.1（UI 状态机拆分、`skyward-programs` 自动发现密钥服务、自带 `skyward-omapi`）；onyx 的 WLAN / 振动 / 锁屏模糊与滑块 / 首页读数 / 下载页全部移植；补丁 6 个；同日修复 keymint 因缺 `libvndksupport.so` 启动失败（库路径加安装系统 `/system/lib64` 与 bootstrap） |
 | v0.3.1-onyx.2 | `f1b7685e…7d38` | 旧版；安装期两处修复（补丁 7）：整包刷完自动把 Skyward 写回目标槽的 recovery 分区（不再被 update_engine 留下的只读标志挡住）、写入进度只按 payload 区间计数（不再一上来就 100%）；底包仍是 OS4.0.2.0 |
 | v0.3.1-onyx.3 | `a525afa9…0376` | `[backup] data_skipped = ["extm"]`（坑 33）修掉 data 备份必失败；版本号升到 0.3.1-onyx.3；其余与 onyx.2 相同 |
+| v0.5.1-onyx.2 | `0b7ea92a…dcac` | **当前**；浏览器紧凑栏/字体/fuxi hook/30fps、一键 Root 改 init_boot 优先 KernelSU LKM；onyx 未刷入，浏览器在 K70 同源验证 |
 | v0.5.1-onyx.1 | `3e98fa57…d637` | **当前**；整条线迁到上游 0.5.1（`43ec6da`，补丁换 9 个）：一键 Root（SukiSU Nova + KernelPatch）、浏览器（WPE 运行时首次使用下载）、系统更新（官方源 + 自定义源）、安装页（后台刷入 / 顶部进度条 / 滚动日志）、100% 修复；**只做编译与镜像结构校验，未刷机** |
 
 > 2026-11-19 13:31 真机刷入：`fastboot flash recovery` 写入本版镜像，重启后 `/system/bin/recovery` 8,959,728 字节、sha256 `6e2c030e…6840`（与构建记录一致），`/data` 自动打开、user 0 自动解开、MTP 正常。刷后验证时误执行 `/system/bin/recovery --version`，按第 3 条坑触发黑屏重启，重启后 USB 暂未枚举，UI 未复验；详见 `sessions/2026-11-19-flash-onyx2.md`。另：该次启动的 cmdline 为 `swinfo.fingerprint=onyx:15/OS4.0.3.1.XOLCN:user`，用户确认**系统最近更新过**：设备底包现为 `OS4.0.3.1.XOLCN`，而本版镜像仍基于 `OS4.0.2.0` 原厂 recovery 构建；本次启动 `/data`、MTP、WLAN 模块加载正常，触摸 / 锁屏 / 读数未复测，服务路径与 VINTF 需按新底包复核。

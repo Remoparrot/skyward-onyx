@@ -14,20 +14,20 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `v0.5.1-onyx.1`（显示在「关于本机」与 `dmesg`） |
+| 版本 | `v0.5.1-onyx.2`（显示在「关于本机」与 `dmesg`） |
 | 镜像 | `recovery.img` · **104,857,600 字节**（整分区） |
-| SHA-256 | `3e98fa5794c21f54808b75c8c6716a7677867d823917852527fcfc3b561b6775` |
-| ramdisk | 62,952,659 字节（LZ4） |
-| 内含 skyward | 本版未单独记录（与 vermeer 同源；镜像结构已校验） |
-| 内含 system-init | 本版未单独记录 |
+| SHA-256 | `0b7ea92a90fe33ebc1f5707a00d5092774ff841d9f9333e769123970c8abdcac` |
+| ramdisk | 62,977,913 字节（LZ4） |
+| 内含 skyward | 11,801,552 字节 · `799a720f9b57bd5d40b48c780b140594e368939f8cc64f98f35291a701bfc934` |
+| 内含 system-init | 1,037,928 字节 · `23c857770ef035ebb6ccdd99ecd44cc2cb46f896035616dee1f2785b043bfe73` |
 | 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
 | 原厂 recovery | 104,857,600 字节 · SHA-256 `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
 | 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 9 个补丁（编号 `0001`–`0010`，无 `0005`） |
-| Root 资产 | `assets/root/`：`kptools` + `kpimg` + `sukisu-nova.apk`（12,016,450 B），构建时打进 ramdisk |
-| 真机 | ⏳ **本版未在真机刷入**：0.5.1 迁移完成后只做了编译与镜像结构校验；最近一次真机验证是 `v0.3.1-onyx.4`（2026-11-19） |
+| Root 资产 | `assets/root/`：`kptools` + `kpimg` + `sukisu-nova.apk`（12,016,450 B）+ `libskyward_wpe_hook.so`（5,200 B），构建时打进 ramdisk |
+| 真机 | ⏳ **本版未在 onyx 刷入**（无设备）；同一代码在 K70 上已刷入并验证浏览器；onyx 最近一次真机仍是 `v0.3.1-onyx.4`（2026-11-19） |
 | 风险 | ⚠️ 需要解锁 bootloader；只刷 recovery 分区，详见[安装](docs/04-install.md)；一键 Root 会改 boot 分区，先读 [`docs/08-root.md`](docs/08-root.md) |
 
-> ⚠️ **未在真机复验**：0.5.1 的镜像已经构建、镜像结构已校验（newc 条目、root 资产、字体、`device.toml` 全在），但没有刷进 onyx。上机前请先读[已知问题](#已知问题摘要)，并留好原厂 recovery。
+> ⚠️ **本版未在 onyx 真机复验**：浏览器修复已在 K70（vermeer）验证；onyx 的镜像只做了编译与结构校验。上机前请先读[已知问题](#已知问题摘要)，并留好原厂 recovery。
 >
 > **一句话结论**：不需要 weaver，也不需要 OMAPI 桥。onyx 的 user 0 有两份 protector，其中一份绑在 gatekeeper 上；weaver 不可用时回退到它，用同一个锁屏密码即可拿到合成密码（SP），解开 CE。详细原理见[设计思路](docs/05-design-notes.md)。
 
@@ -167,7 +167,7 @@ scripts/build-system-init.sh
 
 # 4) 打镜像并校验
 scripts/build-image.sh
-scripts/verify-image.sh out/skyward-v0.5.1-onyx.1-OS4.0.2.0.XOLCNXM.img
+scripts/verify-image.sh out/skyward-v0.5.1-onyx.2-OS4.0.2.0.XOLCNXM.img
 ```
 
 Windows 上有三个容易踩的点，脚本已经处理：`dlltool` 的系统临时目录不可写（改用仓库内 `tmp/`）、MSYS 的 `link.exe` 遮蔽 MSVC 链接器（强制 gnu 宿主工具链）、上游 `ramdisk.rs` 里有 Unix-only 代码（补丁 0001 用 `#[cfg(unix)]` 围起来）。

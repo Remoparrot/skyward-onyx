@@ -12,7 +12,7 @@ index 541e737..4e9906c 100644
                      .map(|_| {
                          let t0 = Instant::now();
 diff --git a/crates/skyward-ui/src/app/act.rs b/crates/skyward-ui/src/app/act.rs
-index ab776c0..298f7d7 100644
+index ab776c0..9d82cf0 100644
 --- a/crates/skyward-ui/src/app/act.rs
 +++ b/crates/skyward-ui/src/app/act.rs
 @@ -22,15 +22,131 @@ impl App {
@@ -251,7 +251,7 @@ index ab776c0..298f7d7 100644
                      self.refresh();
                      return vec![Effect::UpdateSkyward(build)];
                  }
-@@ -571,6 +736,120 @@ impl App {
+@@ -571,6 +736,124 @@ impl App {
                      return vec![Effect::StopSkywardUpdate];
                  }
              }
@@ -368,11 +368,15 @@ index ab776c0..298f7d7 100644
 +                if matches!(self.state.web.stage, WebStanding::Idle | WebStanding::Stopped(_) | WebStanding::Failed(_)) {
 +                    return vec![Effect::WebStart { url: self.state.web.uri.clone() }];
 +                }
++                // A finger on the page puts the bar away, as the browser
++                // this page copies does; the picture does not move under it.
++                self.state.web.bar = false;
 +            }
++            Action::WebBar => self.state.web.bar = true,
              Action::Unavailable(text) => self.say(text, now),
          }
          Vec::new()
-@@ -580,9 +859,12 @@ impl App {
+@@ -580,9 +863,12 @@ impl App {
      fn typing(&mut self) -> &mut String {
          match self.screen() {
              Screen::Search => &mut self.state.search,
@@ -386,7 +390,7 @@ index ab776c0..298f7d7 100644
              Screen::WlanAdd => {
                  let a = self.state.adding.as_mut().expect("the page adds a network");
                  match a.field {
-@@ -594,6 +876,111 @@ impl App {
+@@ -594,6 +880,111 @@ impl App {
          }
      }
  
@@ -498,7 +502,7 @@ index ab776c0..298f7d7 100644
      /// A key of the on-screen keyboard. A capital lasts one letter; return
      /// opens the first result of a search, and runs a terminal's command.
      fn type_key(&mut self, cap: Cap, now: u64) -> Vec<Effect> {
-@@ -630,6 +1017,14 @@ impl App {
+@@ -630,6 +1021,14 @@ impl App {
                      let code = std::mem::take(&mut self.state.code);
                      return self.unlock(code);
                  }
@@ -513,7 +517,7 @@ index ab776c0..298f7d7 100644
                  // A name the folder cannot take is turned down here, in
                  // the user's words; an unchanged one leaves the page.
                  Screen::Rename => {
-@@ -654,6 +1049,7 @@ impl App {
+@@ -654,6 +1053,7 @@ impl App {
                          Some(why) => self.say(why, now),
                          None => {
                              let password = Secret(std::mem::take(&mut self.state.password));
@@ -521,7 +525,7 @@ index ab776c0..298f7d7 100644
                              let mut fx = self.back(now);
                              fx.push(Effect::JoinWlan { ssid: network.ssid, name: network.name, security: network.security, password });
                              return fx;
-@@ -662,6 +1058,8 @@ impl App {
+@@ -662,6 +1062,8 @@ impl App {
                  }
                  // So is a name no network can have; the keyboard then types
                  // into the field turned down.
@@ -530,7 +534,7 @@ index ab776c0..298f7d7 100644
                  Screen::WlanAdd => {
                      let a = self.state.adding.as_mut().expect("the page adds a network");
                      let (field, why) = match a.name.len() {
-@@ -684,6 +1082,7 @@ impl App {
+@@ -684,6 +1086,7 @@ impl App {
                                  true => Secret(std::mem::take(&mut self.state.password)),
                                  false => Secret::default(),
                              };
@@ -538,7 +542,7 @@ index ab776c0..298f7d7 100644
                              let mut fx = self.back(now);
                              fx.push(Effect::JoinWlan { ssid: name.clone().into_bytes(), name, security, password });
                              return fx;
-@@ -708,7 +1107,13 @@ impl App {
+@@ -708,7 +1111,13 @@ impl App {
      pub(super) fn confirmed(&mut self, which: Confirm, now: u64) -> Vec<Effect> {
          let (l, mut fx) = (self.state.lang, Vec::new());
          match which {
@@ -553,7 +557,7 @@ index ab776c0..298f7d7 100644
              Confirm::Wipe => {
                  let chosen: Vec<Wipe> = WIPES.iter().zip(self.state.wipe).filter(|(_, on)| *on).map(|(&w, _)| w).collect();
                  match chosen.is_empty() {
-@@ -815,7 +1220,11 @@ impl App {
+@@ -815,7 +1224,11 @@ impl App {
                  }
              }
              Confirm::SwitchSystem => {
@@ -566,7 +570,7 @@ index ab776c0..298f7d7 100644
                      && pick != starting(systems)
                  {
                      fx.push(Effect::SwitchSystem(pick));
-@@ -838,6 +1247,8 @@ impl App {
+@@ -838,6 +1251,8 @@ impl App {
                      self.refresh();
                  }
              }
@@ -968,7 +972,7 @@ index db7be0b..3b37c4a 100644
      }
  
 diff --git a/crates/skyward-ui/src/app/input.rs b/crates/skyward-ui/src/app/input.rs
-index 66d7f07..c074267 100644
+index 66d7f07..1a94984 100644
 --- a/crates/skyward-ui/src/app/input.rs
 +++ b/crates/skyward-ui/src/app/input.rs
 @@ -5,11 +5,24 @@ use super::*;
@@ -1017,10 +1021,19 @@ index 66d7f07..c074267 100644
                  // A terminal's screen or the editor's text gliding stops
                  // under a finger landing on it, which holds it to scroll on.
                  let glided = self.glide.take().filter(|(glide, ..)| !glide.at(now).1);
-@@ -105,12 +130,26 @@ impl App {
+@@ -105,12 +130,40 @@ impl App {
                      fr.and_then(|fr| fr.hit(x, y + scroll).filter(|h| fr.shown(h.rect, scroll).is_some_and(|r| r.contains(x, y))))
                          .map(|h| (h.action, h.rect))
                  };
++                // The strip the bar leaves behind brings it back as soon as
++                // the finger lands, and the lift must not fall through to
++                // the page under the bar that has just appeared.
++                if let Some((Action::WebBar, _)) = hit {
++                    self.state.web.bar = true;
++                    self.dirty = true;
++                    self.drag = Drag::Idle;
++                    return fx;
++                }
 +                // The browser's picture takes the finger itself: the
 +                // engine wants the press, every move and the lift, at the
 +                // point of its own 360 by 700 page the finger is over, so
@@ -1028,6 +1041,11 @@ index 66d7f07..c074267 100644
 +                if let Some((Action::WebTouch, _)) = hit
 +                    && let Some((lx, ly)) = self.frame.as_ref().and_then(|fr| web_point(fr, x, y + scroll))
 +                {
++                    // The bar the browser this page copies puts over its
++                    // page goes away when a finger reaches the page: the
++                    // picture does not move under it.
++                    self.state.web.bar = false;
++                    self.dirty = true;
 +                    self.drag = Drag::Web { x: lx as f32, y: ly as f32, id: WEB_TOUCH };
 +                    fx.push(Effect::WebSend(WebOut::TouchDown { x: lx, y: ly, id: WEB_TOUCH }));
 +                    return fx;
@@ -1045,7 +1063,7 @@ index 66d7f07..c074267 100644
                      .map(|(_, r)| r);
                  self.drag = match hit {
                      Some((Action::Slider(which), track)) => {
-@@ -187,7 +226,7 @@ impl App {
+@@ -187,7 +240,7 @@ impl App {
                  Drag::Confirm { which, track, grab } => {
                      let travel = (track.w - track.h).max(1.0);
                      self.state.confirm = ((x - grab - track.x) / travel).clamp(0.0, 1.0);
@@ -1054,7 +1072,7 @@ index 66d7f07..c074267 100644
                      self.drag = Drag::Confirm { which, track, grab };
                  }
                  Drag::Pattern => {
-@@ -198,6 +237,21 @@ impl App {
+@@ -198,6 +251,21 @@ impl App {
                      self.tracker.add(now, y);
                      self.drag = self.scroll_history(last, y, carry, pitch);
                  }
@@ -1076,7 +1094,7 @@ index 66d7f07..c074267 100644
                  Drag::Waking => self.drag = Drag::Waking,
                  Drag::Held => self.drag = Drag::Held,
                  Drag::Idle => {}
-@@ -253,7 +307,7 @@ impl App {
+@@ -253,7 +321,7 @@ impl App {
                  Drag::Confirm { which, track, .. } => {
                      let done = self.state.confirm > SLID;
                      self.state.confirm = 0.0;
@@ -1085,7 +1103,7 @@ index 66d7f07..c074267 100644
                      if done {
                          fx.extend(self.confirmed(which, now));
                      }
-@@ -262,6 +316,12 @@ impl App {
+@@ -262,6 +330,12 @@ impl App {
                  // Let go, the strength slider taps the motor as strongly as
                  // it was left at.
                  Drag::Slider(Slider::Vibration, _) if self.state.vibrate => fx.push(Effect::Haptic),
@@ -1098,7 +1116,7 @@ index 66d7f07..c074267 100644
                  _ => {}
              },
          }
-@@ -453,7 +513,7 @@ impl App {
+@@ -453,7 +527,7 @@ impl App {
              Press::Power { spot, .. } => fx.extend(self.work(spot, now)),
              Press::Slide { which, track, .. } => {
                  let done = self.state.confirm > SLID;
@@ -1107,7 +1125,7 @@ index 66d7f07..c074267 100644
                  if done {
                      fx.extend(self.confirmed(which, now));
                  } else {
-@@ -469,18 +529,17 @@ impl App {
+@@ -469,18 +543,17 @@ impl App {
      /// let go: a knob it slid goes back.
      pub(super) fn drop_button(&mut self) {
          let Some((key, press)) = self.button else { return };
@@ -1130,7 +1148,7 @@ index 66d7f07..c074267 100644
      }
  
      fn on_knob(&self, track: Rect, x: f32) -> bool {
-@@ -488,20 +547,8 @@ impl App {
+@@ -488,20 +561,8 @@ impl App {
          x >= knob_x && x <= knob_x + track.h
      }
  
@@ -1153,7 +1171,7 @@ index 66d7f07..c074267 100644
      }
  }
  
-@@ -703,3 +750,16 @@ mod tests {
+@@ -703,3 +764,16 @@ mod tests {
          assert_eq!(app.cue.as_ref().map(|c| c.1), Some(at), "it sinks back where it was");
      }
  }
@@ -1578,7 +1596,7 @@ index 12d5efd..ac4941b 100644
          assert_eq!((app.screen(), &app.state.install), (storage, &Install::Idle), "back to choose another");
          assert_eq!(app.key(Key::Back, 1000), vec![Effect::ReadPlace(Place::Storage, String::new())], "back climbs to the top");
 diff --git a/crates/skyward-ui/src/app/mod.rs b/crates/skyward-ui/src/app/mod.rs
-index 5aa0adf..9d6aaf8 100644
+index 5aa0adf..adef783 100644
 --- a/crates/skyward-ui/src/app/mod.rs
 +++ b/crates/skyward-ui/src/app/mod.rs
 @@ -46,10 +46,12 @@ mod keys;
@@ -1710,7 +1728,7 @@ index 5aa0adf..9d6aaf8 100644
      /// Open the protections a network added by hand can have.
      ChooseSecurity,
      /// Take this protection, and close the list.
-@@ -384,8 +436,45 @@ pub enum Action {
+@@ -384,8 +436,47 @@ pub enum Action {
      /// Download the newest release's build for the phone and write it into
      /// the recovery partitions.
      UpdateSkyward,
@@ -1753,10 +1771,12 @@ index 5aa0adf..9d6aaf8 100644
 +    /// A finger on the browser's picture: the press, the moves and the lift
 +    /// are the runtime's to send, at the point the finger is on.
 +    WebTouch,
++    /// Bring the compact bar back over the page after it slid away.
++    WebBar,
      /// A control whose work is not wired up yet; touching it says so.
      Unavailable(&'static str),
  }
-@@ -476,6 +565,23 @@ pub enum Effect {
+@@ -476,6 +567,23 @@ pub enum Effect {
      /// List the folder at this path from the top of a place, to choose a
      /// file to install in, telling what it holds with [`App::set_place`].
      ReadPlace(Place, String),
@@ -1780,7 +1800,7 @@ index 5aa0adf..9d6aaf8 100644
      /// Open the data partition as far as it opens with nothing a user
      /// knows, telling what waits with [`App::data_waiting`] or why it did
      /// not open with [`App::data_failed`].
-@@ -589,10 +695,50 @@ pub enum Effect {
+@@ -589,10 +697,50 @@ pub enum Effect {
      /// how it goes with [`App::skyward_progress`] and
      /// [`App::skyward_ended`].
      UpdateSkyward(Build),
@@ -1831,7 +1851,7 @@ index 5aa0adf..9d6aaf8 100644
  }
  
  enum Drag {
-@@ -619,6 +765,9 @@ enum Drag {
+@@ -619,6 +767,9 @@ enum Drag {
      /// A finger that landed just after the panel lit; nothing it does
      /// counts until it lifts.
      Waking,
@@ -1841,7 +1861,7 @@ index 5aa0adf..9d6aaf8 100644
  }
  
  /// Where the keys are on a page.
-@@ -655,6 +804,11 @@ const TOAST_MS: u64 = 2000;
+@@ -655,6 +806,11 @@ const TOAST_MS: u64 = 2000;
  /// How long a text field's cursor shows and then hides, as the stock
  /// fields blink it.
  const BLINK_MS: u64 = 500;
@@ -1853,7 +1873,7 @@ index 5aa0adf..9d6aaf8 100644
  /// The spring the home page's search bar moves to the search page's field
  /// on, and back: critically damped, fitted to frames of the stock settings
  /// on a Xiaomi 17 Ultra.
-@@ -694,6 +848,13 @@ const BEHIND_DIM: f32 = 0.47;
+@@ -694,6 +850,13 @@ const BEHIND_DIM: f32 = 0.47;
  /// The most lines of what an install script shows that its page keeps,
  /// the latest; the log keeps them all.
  const SCRIPT_LINES: usize = 500;
@@ -1867,7 +1887,7 @@ index 5aa0adf..9d6aaf8 100644
  /// How long a finger rests on an entry before it counts as held, as the
  /// system's long press does.
  const LONG_PRESS_MS: u64 = 400;
-@@ -747,6 +908,20 @@ const MIN_BRIGHTNESS: f32 = 0.02;
+@@ -747,6 +910,20 @@ const MIN_BRIGHTNESS: f32 = 0.02;
  const SLIDER_STEP: f32 = 0.1;
  /// Where both sliders start: one step of the keys from their left end.
  pub const SLIDER_START: f32 = SLIDER_STEP;
@@ -1888,7 +1908,7 @@ index 5aa0adf..9d6aaf8 100644
  /// While the backlight eases, it steps once a frame of a 120 Hz panel.
  const BACKLIGHT_STEP_MS: u64 = 8;
  /// Just after the panel lights, a touch or key only keeps it awake: the
-@@ -1062,6 +1237,9 @@ pub struct App {
+@@ -1062,6 +1239,9 @@ pub struct App {
      /// scrolled and where the keys are on it.
      stack: Vec<(Screen, f32, Focus)>,
      frame: Option<Frame>,
@@ -1898,7 +1918,7 @@ index 5aa0adf..9d6aaf8 100644
      /// The controls of the page drawn, in the order the keys go through
      /// them.
      spots: Option<Vec<Spot>>,
-@@ -1073,13 +1251,27 @@ pub struct App {
+@@ -1073,13 +1253,27 @@ pub struct App {
      /// The first of the power key and volume down gone down, waiting for
      /// the other to take a screenshot, and when it went down.
      chord: Option<(Key, u64)>,
@@ -1929,7 +1949,7 @@ index 5aa0adf..9d6aaf8 100644
      /// The slider lit takes the volume keys, until the power key lets it
      /// go.
      adjusting: bool,
-@@ -1205,14 +1397,21 @@ impl App {
+@@ -1205,14 +1399,21 @@ impl App {
              state: State::default(),
              stack: vec![(start, 0.0, Focus::Unset)],
              frame: None,
@@ -1952,7 +1972,7 @@ index 5aa0adf..9d6aaf8 100644
              adjusting: false,
              height: 0.0,
              drawn: Vec::new(),
-@@ -1335,7 +1534,7 @@ impl App {
+@@ -1335,7 +1536,7 @@ impl App {
          };
          let blink = self.blink_at(now).filter(|_| self.display_on).map(|(_, next)| next);
          let chord = self.chord.map(|(_, at)| at + CHORD_MS);
@@ -1961,7 +1981,7 @@ index 5aa0adf..9d6aaf8 100644
      }
  
      /// Whether a text field's cursor shows at `now`, and when it next turns;
-@@ -1362,6 +1561,22 @@ impl App {
+@@ -1362,6 +1563,22 @@ impl App {
      /// deadline goes away.
      pub fn tick(&mut self, now: u64) -> Vec<Effect> {
          let mut fx = Vec::new();
@@ -1984,7 +2004,7 @@ index 5aa0adf..9d6aaf8 100644
          // The key waiting for its partner in a screenshot, left alone long
          // enough, does what it does alone.
          if self.chord.is_some_and(|(_, at)| now >= at + CHORD_MS) {
-@@ -1476,12 +1691,11 @@ impl App {
+@@ -1476,12 +1693,11 @@ impl App {
              }
          }
          // The power key held on a swipe-to-confirm control slides its knob.
@@ -1999,7 +2019,7 @@ index 5aa0adf..9d6aaf8 100644
              }
          }
          // A volume key held moves the light on and on, once the page it
-@@ -1555,6 +1769,23 @@ impl App {
+@@ -1555,6 +1771,23 @@ impl App {
          }
      }
  
@@ -2023,7 +2043,7 @@ index 5aa0adf..9d6aaf8 100644
      /// Something laid over the page changed (the clock): compose again.
      pub fn redraw(&mut self) {
          self.dirty = true;
-@@ -1585,7 +1816,6 @@ impl App {
+@@ -1585,7 +1818,6 @@ impl App {
          self.frame = None;
          self.stale.clear();
          self.spots = None;
@@ -2032,7 +2052,7 @@ index 5aa0adf..9d6aaf8 100644
          self.shown = None;
          self.layer = None;
 diff --git a/crates/skyward-ui/src/app/nav.rs b/crates/skyward-ui/src/app/nav.rs
-index a53dab3..608adcf 100644
+index a53dab3..eb125f5 100644
 --- a/crates/skyward-ui/src/app/nav.rs
 +++ b/crates/skyward-ui/src/app/nav.rs
 @@ -6,6 +6,14 @@ use super::*;
@@ -2130,17 +2150,22 @@ index a53dab3..608adcf 100644
              }
          }
          if !morph {
-@@ -284,6 +294,9 @@ impl App {
+@@ -284,6 +294,14 @@ impl App {
      /// how it learns which control a user's screen lock is answered with.
      pub(super) fn arrive_at(&mut self, s: Screen) -> Vec<Effect> {
          match s {
 +            // The browser page asks the engine for the address it was last
 +            // on, starting the engine first when it is not running.
-+            Screen::Web => vec![Effect::WebStart { url: self.state.web.uri.clone() }],
++            Screen::Web => {
++                // The bar is up when the page opens, as the browser this
++                // page copies, and goes away when the page is read.
++                self.state.web.bar = true;
++                vec![Effect::WebStart { url: self.state.web.uri.clone() }]
++            }
              Screen::Mount => vec![Effect::ReadMounts],
              Screen::Filesystems => vec![Effect::ReadFilesystems],
              Screen::Slot | Screen::Reboot => vec![Effect::ReadSlots],
-@@ -322,6 +335,11 @@ impl App {
+@@ -322,6 +340,11 @@ impl App {
                  vec![Effect::CheckSkyward]
              }
              Screen::Wlan if self.state.wlan.as_ref().is_some_and(|w| w.power == Power::On) => vec![Effect::ScanWlan],
@@ -3124,10 +3149,10 @@ index 255bb4a..045b466 100644
  #[derive(Clone, Debug, PartialEq, Eq)]
 diff --git a/crates/skyward-ui/src/app/web.rs b/crates/skyward-ui/src/app/web.rs
 new file mode 100644
-index 0000000..eddd0dc
+index 0000000..1483e73
 --- /dev/null
 +++ b/crates/skyward-ui/src/app/web.rs
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,379 @@
 +//! The browser page: the address it is on, what the engine draws there, and
 +//! how far the engine has come to drawing it.
 +//!
@@ -3207,6 +3232,9 @@ index 0000000..eddd0dc
 +    pub can_forward: bool,
 +    /// What the engine last refused, shown beside the page.
 +    pub error: Option<String>,
++    /// Whether the compact bar is over the page: it slides away when the
++    /// page is touched, as the browser the engine was built for does.
++    pub bar: bool,
 +}
 +
 +impl Default for Web {
@@ -3220,6 +3248,7 @@ index 0000000..eddd0dc
 +            can_back: false,
 +            can_forward: false,
 +            error: None,
++            bar: true,
 +        }
 +    }
 +}
@@ -3332,7 +3361,20 @@ index 0000000..eddd0dc
 +    pub fn web_keyboard(&mut self, show: bool, purpose: u8) {
 +        self.state.web.keyboard = show;
 +        self.state.web.purpose = purpose;
++        // The bar carries the address being typed on, so it stays up while
++        // the keys are.
++        if show {
++            self.state.web.bar = true;
++        }
 +        self.refresh();
++    }
++
++    /// Show or hide the compact bar over the page.
++    pub fn web_bar(&mut self, show: bool) {
++        if self.state.web.bar != show {
++            self.state.web.bar = show;
++            self.dirty = true;
++        }
 +    }
 +
 +    /// The engine ended, with the reason it gave if it gave one.
@@ -3703,7 +3745,7 @@ index bd82120..cb59d0a 100644
  mod tests {
      use super::*;
 diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
-index fee3424..623befc 100644
+index fee3424..73b717b 100644
 --- a/crates/skyward-ui/src/pages.rs
 +++ b/crates/skyward-ui/src/pages.rs
 @@ -1,8 +1,11 @@
@@ -4408,7 +4450,7 @@ index fee3424..623befc 100644
      let y = widgets::notes(&mut c, t, f, y + t.m.card_gap, l.pick(texts::common::NOTES), &points);
      Frame::new(t, fit(c, t, y), out, l.pick(texts::page::SKYWARD_UPDATE), top)
  }
-@@ -2385,71 +2737,418 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
+@@ -2385,71 +2737,430 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
      if !newest.newer || newest.build.is_none() {
          return y;
      }
@@ -4476,10 +4518,10 @@ index fee3424..623befc 100644
 +        let stop = widgets::list(c, t, f, y + gap, &[Row::new(l.pick(if job.stopping { texts::common::STOPPING } else { texts::common::STOP })).trail(Trail::None)]);
 +        if !job.stopping {
 +            out.extend(hits(&stop.rows, &[Action::StopSkywardUpdate]));
++        }
++        return stop.bottom;
          }
 -        Some(SkywardJob { outcome: Some(SkywardEnd::Updated(slots)), .. }) => {
-+        return stop.bottom;
-+        }
 +    };
 +    match end {
 +        SkywardEnd::Updated(slots) => {
@@ -4551,64 +4593,24 @@ index fee3424..623befc 100644
 +    let w = m.w as f32;
 +    let mut c = page(cx);
 +    let mut out = Vec::new();
-+    let top = m.content_top;
-+    let at = top + m.dp(6.0);
-+    let field = Rect::new(m.margin, at, w - m.margin * 2.0, m.dp(56.0));
-+    let (below, caret) = widgets::text_field(&mut c, t, f, at, &s.web.url);
-+    if s.web.url.trim().is_empty() {
-+        c.text(
-+            &f.body,
-+            l.pick(["输入网址", "輸入網址", "Enter an address"]),
-+            m.margin + m.dp(18.0),
-+            at + m.dp(34.0),
-+            m.sub_px,
-+            t.pal.subtitle,
-+            None,
-+        );
-+    }
-+    // The address bar takes the finger, to be typed on.
-+    out.push(Hit { rect: field, action: Action::WebOpen });
-+
-+    // The controls: one chip each, greyed where the engine says there is
-+    // nowhere to go.
-+    let gap = m.dp(6.0);
-+    let bw = (field.w - gap * 4.0) / 5.0;
-+    let bh = m.dp(40.0);
-+    let y = below + m.dp(8.0);
-+    let labels = [
-+        l.pick(["后退", "後退", "Back"]),
-+        l.pick(["前进", "前進", "Forward"]),
-+        l.pick(["刷新", "重新整理", "Reload"]),
-+        l.pick(["停止", "停止", "Stop"]),
-+        l.pick(["关闭", "關閉", "Close"]),
-+    ];
-+    let actions = [Action::WebBack, Action::WebForward, Action::WebReload, Action::WebStop, Action::WebClose];
-+    let live = [s.web.can_back, s.web.can_forward, true, true, true];
-+    for k in 0..5 {
-+        let x = m.margin + k as f32 * (bw + gap);
-+        let (fill, ink) = if live[k] { (t.pal.search, t.pal.text) } else { (t.pal.track, t.pal.placeholder) };
-+        c.fill_round_rect(x, y, bw, bh, bh / 2.0, fill);
-+        c.text_center(&f.heading, labels[k], x + bw / 2.0, y + bh / 2.0, m.dp(13.0), ink);
-+        out.push(Hit { rect: Rect::new(x, y, bw, bh), action: actions[k] });
-+    }
-+    let top_of_view = y + bh + m.dp(10.0);
-+
-+    // The picture: the engine's page, fitted into the room left, over a
-+    // card that says how the engine stands until it has one.
-+    let bottom = if s.web.keyboard {
-+        m.h as f32 - widgets::keyboard_height(t)
++    // The bar the browser this page copies puts over its page: one row with
++    // the address in it, gone while the page is being read.
++    let top = m.dp(44.0);
++    let bar_h = m.dp(48.0);
++    let shown = s.web.bar;
++    // The picture: the engine's page, full width under the bar, over a card
++    // that says how the engine stands until it has one.
++    let full = (w - m.margin * 2.0) * FRAME_HEIGHT as f32 / FRAME_WIDTH as f32;
++    let room = (m.h as f32 - m.margin - top).max(m.dp(64.0));
++    // With the keys up the page keeps the width it has without them and
++    // runs on under the keys: shrinking it to the room left would change
++    // the scale of the page under the finger.
++    let view = if s.web.keyboard || full <= room {
++        Rect::new(m.margin, top, w - m.margin * 2.0, full)
 +    } else {
-+        m.h as f32 - m.margin
-+    }
-+    .max(top_of_view + m.dp(64.0));
-+    let mut view = Rect::new(m.margin, top_of_view, field.w, bottom - top_of_view);
-+    let want = view.w * FRAME_HEIGHT as f32 / FRAME_WIDTH as f32;
-+    if want <= view.h {
-+        view.h = want;
-+    } else {
-+        view.w = view.h * FRAME_WIDTH as f32 / FRAME_HEIGHT as f32;
-+        view.x = (w - view.w) / 2.0;
-+    }
++        let narrowed = room * FRAME_WIDTH as f32 / FRAME_HEIGHT as f32;
++        Rect::new((w - narrowed) / 2.0, top, narrowed, room)
++    };
 +    match cx.web {
 +        Some(frame) if frame.pixels.len() == (FRAME_WIDTH * FRAME_HEIGHT * 4) as usize => {
 +            c.blit_argb_scaled(
@@ -4644,15 +4646,67 @@ index fee3424..623befc 100644
 +    if let Some(why) = &s.web.error {
 +        widgets::footnote(&mut c, t, f, view.y + view.h + m.dp(2.0), why);
 +    }
-+    // The picture takes every touch the keyboard does not: the page maps
-+    // it back to the engine's own points.
++    let mut bar_hits = Vec::new();
++    if shown {
++        let bar = Rect::new(m.margin, top, w - m.margin * 2.0, bar_h);
++        c.fill_round_rect(bar.x, bar.y, bar.w, bar.h, bar.h / 2.0, t.pal.card);
++        let cy = bar.y + bar.h / 2.0;
++        let btn = m.dp(40.0);
++        let mut x = bar.x + m.dp(2.0);
++        c.text_center(&f.heading, "\u{d7}", x + btn / 2.0, cy, m.dp(21.0), t.pal.text);
++        bar_hits.push(Hit { rect: Rect::new(x, bar.y, btn, bar.h), action: Action::WebClose });
++        x += btn;
++        for (glyph, action, live) in [
++            ("\u{2039}", Action::WebBack, s.web.can_back),
++            ("\u{203a}", Action::WebForward, s.web.can_forward),
++        ] {
++            let ink = if live { t.pal.text } else { t.pal.placeholder };
++            c.text_center(&f.heading, glyph, x + btn / 2.0, cy, m.dp(24.0), ink);
++            bar_hits.push(Hit { rect: Rect::new(x, bar.y, btn, bar.h), action });
++            x += btn;
++        }
++        let reload_w = m.dp(56.0);
++        let reload_x = bar.x + bar.w - reload_w - m.dp(2.0);
++        let pill = Rect::new(x + m.dp(2.0), bar.y + m.dp(5.0), reload_x - x - m.dp(6.0), bar.h - m.dp(10.0));
++        c.fill_round_rect(pill.x, pill.y, pill.w, pill.h, pill.h / 2.0, t.pal.search);
++        let empty = s.web.url.trim().is_empty();
++        let mut text = if empty {
++            l.pick(["输入网址", "輸入網址", "Enter an address"])
++        } else {
++            s.web.url.as_str()
++        };
++        let px = m.dp(15.0);
++        let room = pill.w - m.dp(24.0);
++        while !text.is_empty() && c.text_width(&f.heading, text, px) > room {
++            let mut rest = text.chars();
++            rest.next();
++            text = rest.as_str();
++        }
++        let ink = if empty { t.pal.placeholder } else { t.pal.text };
++        c.text_vc(&f.heading, text, pill.x + m.dp(12.0), pill.y + pill.h / 2.0, px, ink, None);
++        if s.web.keyboard {
++            let caret = pill.x + m.dp(12.0) + c.text_width(&f.heading, text, px) + m.dp(1.0);
++            c.fill_round_rect(caret, pill.y + m.dp(8.0), m.dp(1.5), pill.h - m.dp(16.0), m.dp(0.75), t.pal.accent);
++        }
++        bar_hits.push(Hit { rect: pill, action: Action::WebOpen });
++        c.text_center(&f.heading, l.pick(["刷新", "重新整理", "Reload"]), reload_x + reload_w / 2.0, cy, m.dp(13.0), t.pal.text);
++        bar_hits.push(Hit { rect: Rect::new(reload_x, bar.y, reload_w, bar.h), action: Action::WebReload });
++    }
++
++    // The picture takes every touch the bar and the keyboard do not: the
++    // page maps it back to the engine's own points.
 +    out.push(Hit { rect: view, action: Action::WebTouch });
++    out.extend(bar_hits);
++    if !shown {
++        out.push(Hit { rect: Rect::new(0.0, top, w, m.dp(26.0)), action: Action::WebBar });
++    }
 +    if s.web.keyboard {
 +        keyboard_hits(&mut c, t, f, s, l.pick(["打开", "開啟", "Open"]), &mut out);
 +    }
 +    let mut done = Frame::new(t, c, out, l.pick(["浏览器", "瀏覽器", "Browser"]), top);
++    done.header = false;
++    done.back = false;
 +    done.web_view = Some(view);
-+    done.caret = s.web.keyboard.then_some(caret);
 +    done
 +}
 +
@@ -4875,7 +4929,7 @@ index fee3424..623befc 100644
  pub fn wlan(cx: &Ctx) -> Frame {
      let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
      let w = s.wlan.as_ref().expect("the WLAN page shows on a phone whose WLAN is brought up");
-@@ -2459,7 +3158,13 @@ pub fn wlan(cx: &Ctx) -> Frame {
+@@ -2459,7 +3170,13 @@ pub fn wlan(cx: &Ctx) -> Frame {
      let on = !matches!(w.power, Power::Off | Power::Failed(_));
      let switch = widgets::list(&mut c, t, f, top, &[Row::new(l.pick(texts::page::WLAN)).trail(Trail::Switch(on))]);
      out.extend(hits(&switch.rows, &[Action::Toggle(Switch::Wlan)]));
@@ -4890,7 +4944,7 @@ index fee3424..623befc 100644
      match &w.power {
          Power::Off => y = widgets::footnote(&mut c, t, f, y, l.pick(texts::wlan::TURN_ON_NOTE)),
          Power::Failed(why) => y = widgets::footnote(&mut c, t, f, y, &texts::wlan::cant_turn_on(l, why)),
-@@ -3204,6 +3909,10 @@ pub fn systems(cx: &Ctx) -> Frame {
+@@ -3204,6 +3921,10 @@ pub fn systems(cx: &Ctx) -> Frame {
      };
      let starts = starting(systems);
      let chosen = s.system_pick.unwrap_or(starts);
@@ -4901,7 +4955,7 @@ index fee3424..623befc 100644
      let second_role = l.pick(texts::systems::SECOND);
      // Boot partitions that hold a second system's image nothing is kept of
      // start neither system the page knows.
-@@ -3228,15 +3937,18 @@ pub fn systems(cx: &Ctx) -> Frame {
+@@ -3228,15 +3949,18 @@ pub fn systems(cx: &Ctx) -> Frame {
          Some(_) => Action::PickSystem(Who::Other),
          None => Action::Open(Screen::Install),
      };
@@ -4924,7 +4978,7 @@ index fee3424..623befc 100644
                  let (label, danger) = confirm_label(Confirm::SwitchSystem, s);
                  let track = widgets::confirm(&mut c, t, f, y + t.m.dp(12.0), label, danger, s.confirm);
                  out.push(Hit { rect: track, action: Action::Confirm(Confirm::SwitchSystem) });
-@@ -3450,6 +4162,417 @@ pub fn unhandled(cx: &Ctx) -> Frame {
+@@ -3450,6 +4174,423 @@ pub fn unhandled(cx: &Ctx) -> Frame {
      Frame { back: false, ..Frame::new(t, c, out, l.pick(texts::unhandled::TITLE), top) }
  }
  
@@ -5215,13 +5269,19 @@ index fee3424..623befc 100644
 +            };
 +            let slots = made.slots.join(" · ");
 +            let mut y = widgets::list(c, t, f, y, &[standing(title, GREEN, Icon::Lock, &slots)]).bottom;
-+            let mut facts = vec![
-+                (
++            let mut facts = Vec::new();
++            if made.superkey_head.is_empty() {
++                facts.push((
++                    l.pick(["Root 方式", "Root 方式", "Root method"]),
++                    "KernelSU (LKM)".to_string(),
++                ));
++            } else {
++                facts.push((
 +                    l.pick(["superkey（前 8 位）", "superkey（前 8 位）", "Superkey (first 8)"]),
 +                    format!("{}…", made.superkey_head),
-+                ),
-+                (l.pick(["superkey 保存到", "superkey 儲存到", "Superkey saved to"]), made.superkey_path.clone()),
-+            ];
++                ));
++                facts.push((l.pick(["superkey 保存到", "superkey 儲存到", "Superkey saved to"]), made.superkey_path.clone()));
++            }
 +            if let Some(sha) = &made.manager_sha256 {
 +                facts.push((l.pick(["管理器 SHA-256", "管理器 SHA-256", "Manager SHA-256"]), sha.clone()));
 +            }

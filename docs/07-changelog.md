@@ -6,6 +6,35 @@
 
 ---
 
+## v0.5.1-onyx.2（2026-12-02）
+
+**主题：浏览器修复（紧凑自隐顶栏 / 中文与字体 / fuxi hook / 30fps）；一键 Root 改为 init_boot 优先的 KernelSU LKM。**
+
+| 项 | 值 |
+| --- | --- |
+| 镜像 | `out/skyward-v0.5.1-onyx.2-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
+| SHA-256 | `0b7ea92a90fe33ebc1f5707a00d5092774ff841d9f9333e769123970c8abdcac` |
+| ramdisk | 62,977,913 字节（LZ4） |
+| 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
+| 原厂 recovery | `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
+| 真机 | ⏳ onyx 未刷入；浏览器修复在 K70（vermeer）验证 |
+
+### 新增（用户可见）
+
+- 浏览器页改为覆盖式紧凑顶栏（× / ‹ / › / 地址栏 / 刷新）：手指落到页面即收起，点顶部 26dp 条再出现；页面满宽，键盘不再压窄；
+- 画面更新限制 30fps、只画最新帧，空闲 CPU 从约 35% 降到 3.5%；
+- 移植 fuxi（小米 13）浏览器内嵌的 `libskyward_wpe_hook.so`：移动 UA、导航转下载；镜像新增 `skyward/libskyward_wpe_hook.so`（5,200 B）；
+- MiSans 字体绑进 jail，中文页面不再豆腐块；
+- 一键 Root：有 `init_boot` 分区的机型默认走 KernelSU LKM（从管理器 APK 解出 ksud 3.0.0 → `ksud boot-patch` → 校验 `kernelsu.ko` → 写回并回读），无 init_boot 的机型保留 KernelPatch。
+
+### 已知问题
+
+- 浏览器下载事件能收到，但下载文件在浏览器关闭后会被 worker 清理，尚无下载列表页；
+- hook 的 UA 固定为小米 13（2211133G）；
+- onyx 本版未真机验证，上述结论来自 K70 同源代码。
+
+---
+
 ## v0.5.1-onyx.1（2026-12-02）
 
 **主题：** 整条线迁到上游 `kirklin/skyward` **0.5.1**（`43ec6da`），补丁系列整套换代；一次带上四件用户能看见的新东西——一键 Root、浏览器、系统更新（含自定义源）和新的安装页，并修掉 onyx「卡 100% 不真正刷入」。
