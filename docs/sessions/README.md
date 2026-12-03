@@ -5,6 +5,7 @@
 
 | 日期 | 标题 | 一句话结论 | 状态 |
 | --- | --- | --- | --- |
+| 2026-12-03 | [浏览器顶栏重做、中文输入法、网页输入与 Root 模块页](2026-12-03-browser-bar-ime-root-modules.md) | `.6`：顶栏按参考图重做并自动隐藏、拼音输入法、网页内输入直通、`/data/adb/modules` 管理页；镜像已构建，**未上机**（无设备） | 部分完成 |
 | 2026-11-11 | [onyx 首次移植：v1 → v3](2026-11-11-onyx-bringup.md) | stock recovery 重打包；density、触摸、`/data` 设备级解密修好；CE 仍锁 | 已完成 |
 | 2026-11-12 | [v4：user 0 的 CE 解开](2026-11-12-ce-unlock-v4.md) | 回退到 gatekeeper 绑定的第二份 protector，真机解锁相册 / 微信 | 已完成 |
 | 2026-11-13 | [把 recovery 开源到 GitHub](2026-11-13-open-source.md) | 独立仓库 + 3 个补丁 + 完整文档 + Release | 已完成 |

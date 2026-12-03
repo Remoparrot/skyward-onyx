@@ -6,6 +6,29 @@
 
 ---
 
+## v0.5.1-onyx.6（2026-12-03）
+
+**主题：浏览器顶栏按参考图重做、自动隐藏、中文拼音输入法、网页内输入路由、Root 模块管理。**
+
+| 项 | 值 |
+| --- | --- |
+| 镜像 | `skyward-v0.5.1-onyx.6-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
+| SHA-256 | `60f79ecec7973de46643544b3423d625763a5278888b0d546508bdbc54462d03` |
+| ramdisk | 63,052,188 字节（LZ4） |
+| 内含 skyward | 11,906,720 字节 · `4dad37b12825dc441fc9422c95bb2b8ab0b7f856158637f39c8fc3aef7c514ac` |
+| 内含 system-init | 1,037,928 字节 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
+| 真机 | ⏳ 未上机：onyx 无设备，vermeer 同源代码构建时也已离线 |
+
+- **浏览器顶栏重做**（`pages.rs::web`、`widgets.rs::web_mark`）：浅灰通栏（状态栏同色）+ 六个白色圆角方块按钮（`×`、`‹`、`›`、刷新、下载、键盘）+ 中间浅灰地址栏；图标全部用 Canvas 向量绘制；`‹`/`›` 方向修正。
+- **自动隐藏**：`input.rs` 在 `WebTouch` 按下时收栏并让地址栏失焦；点顶部 22 dp 热区再出；收栏时页面不位移。
+- **中文输入法**（新 `crates/skyward-ui/src/pinyin.rs`，46,914 B / 408 音节 / 12,988 字）：候选条并列前 8 个，空格提交首选，底行 `中`/`abc` 切换，数字标点直通，长按删除键清空整段。
+- **网页内输入**：`WebOut::Key(char)` 把按键送进引擎；引擎报告输入焦点时键盘自动弹出，地址栏不再截走输入。
+- **Root 模块管理**：新 `crates/skyward/src/root_modules.rs` 读 `/data/adb/modules`，新 `crates/skyward-ui/src/app/root_modules.rs` + `pages::root_modules` 出页面（「高级」页入口），开关写入或删除 `disable` 文件。
+- **性能**：引擎帧缓冲复用（不再每帧 `to_vec()` 9 MB）、上屏节流 33 ms → 16 ms、每 2 s 打印 draw/present 耗时与 `web fps`。
+- **补丁**：`0006-ui` 与 `0007-runtime` 重新生成，干净 `43ec6da` worktree 按序应用 9 个补丁后与工作树 14,721 个文件逐个比哈希 `different 0`。
+
+---
+
 ## v0.5.1-onyx.5（2026-12-03 凌晨）
 
 **主题：修「一键 Root 后 SukiSU Nova 管理器不出现」（`/data/app` 写入链路）。**

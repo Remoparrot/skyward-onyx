@@ -721,7 +721,7 @@ index 43e241f..ffc8b2e 100644
 +    Ok(())
 +}
 diff --git a/crates/skyward/src/main.rs b/crates/skyward/src/main.rs
-index 3415161..55e5088 100644
+index 3415161..db6026c 100644
 --- a/crates/skyward/src/main.rs
 +++ b/crates/skyward/src/main.rs
 @@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
@@ -733,16 +733,26 @@ index 3415161..55e5088 100644
  mod decrypt;
  #[cfg(target_os = "android")]
  mod filework;
-@@ -30,6 +32,8 @@ mod readings;
+@@ -30,6 +32,10 @@ mod readings;
  #[cfg(target_os = "android")]
  mod relabel;
  #[cfg(target_os = "android")]
 +mod root;
 +#[cfg(target_os = "android")]
++mod root_modules;
++#[cfg(target_os = "android")]
  mod secure;
  #[cfg(target_os = "android")]
  mod services;
-@@ -222,6 +226,31 @@ enum Cmd {
+@@ -218,10 +224,39 @@ enum Cmd {
+         /// Open on the unlock page instead of the home page.
+         #[arg(long)]
+         unlock: bool,
++        /// TEMPORARY (removed before release): open on this page, for
++        /// screenshots: `web`, `root-modules` or `advanced`.
++        #[arg(long, value_name = "PAGE")]
++        start: Option<String>,
+         /// After each frame, also write it as raw RGBA to this file.
          #[arg(long)]
          dump: Option<std::path::PathBuf>,
      },
@@ -774,7 +784,7 @@ index 3415161..55e5088 100644
  }
  
  fn main() -> Result<()> {
-@@ -330,6 +359,87 @@ fn main() -> Result<()> {
+@@ -330,6 +365,87 @@ fn main() -> Result<()> {
              Ok(())
          }
          #[cfg(target_os = "android")]
@@ -862,7 +872,25 @@ index 3415161..55e5088 100644
          Cmd::Clock => {
              let ms = skyward_sys::clock::set_from_rtc()?;
              let china = skyward_ui::app::listed(skyward_ui::app::FIRST_ZONE).context("the first zone is one listed")?;
-@@ -828,7 +938,14 @@ fn recovery() -> Result<()> {
+@@ -444,9 +560,15 @@ fn main() -> Result<()> {
+             Ok(())
+         }
+         #[cfg(target_os = "android")]
+-        Cmd::Ui { config, font, mono, unlock, dump } => {
++        Cmd::Ui { config, font, mono, unlock, start, dump } => {
+             let cfg = DeviceConfig::load(&config)?;
+-            let start = if unlock { skyward_ui::app::Screen::Decrypt } else { skyward_ui::app::Screen::Home };
++            let start = match start.as_deref() {
++                Some("web") => skyward_ui::app::Screen::Web,
++                Some("root-modules") => skyward_ui::app::Screen::RootModules,
++                Some("advanced") => skyward_ui::app::Screen::Advanced,
++                _ if unlock => skyward_ui::app::Screen::Decrypt,
++                _ => skyward_ui::app::Screen::Home,
++            };
+             // The programs the recovery service started for the phone's
+             // keys are read from the partitions again, as it read them;
+             // where they do not show, it started none.
+@@ -828,7 +950,14 @@ fn recovery() -> Result<()> {
                  programs.extend(prepare(&cfg, booted_slot()?)?);
              }
              let root = Path::new("/");
@@ -878,6 +906,84 @@ index 3415161..55e5088 100644
          }
          #[cfg(not(target_os = "android"))]
          {
+diff --git a/crates/skyward/src/root_modules.rs b/crates/skyward/src/root_modules.rs
+new file mode 100644
+index 0000000..2fcb770
+--- /dev/null
++++ b/crates/skyward/src/root_modules.rs
+@@ -0,0 +1,72 @@
++//! The root solution's modules: what `/data/adb/modules` holds, and
++//! switching one on or off by the `disable` mark KernelSU, Magisk and
++//! APatch all read.
++//!
++//! The page that shows them lives in the UI crate; this side only touches
++//! the files, so the same code serves the screens and the worker.
++
++use anyhow::Result;
++use skyward_ui::app::RootModule;
++use std::fs;
++use std::path::{Path, PathBuf};
++
++/// Where the root solutions keep their modules.
++pub const MODULES: &str = "/data/adb/modules";
++
++/// The modules below [`MODULES`], by name; `disable` and `remove` marks
++/// both leave a module off.
++pub fn read() -> Result<Vec<RootModule>, String> {
++    let root = Path::new(MODULES);
++    let mut rows = Vec::new();
++    // A phone with the root solution installed but no module yet has no
++    // folder at all: that is no modules, not a failure.
++    if !root.is_dir() {
++        return Ok(rows);
++    }
++    let entries = fs::read_dir(root).map_err(|why| format!("{}: {why}", root.display()))?;
++    for entry in entries {
++        let entry = entry.map_err(|why| why.to_string())?;
++        let path = entry.path();
++        if !path.is_dir() {
++            continue;
++        }
++        let dir = entry.file_name().to_string_lossy().into_owned();
++        if dir.starts_with('.') {
++            continue;
++        }
++        let enabled = !path.join("disable").exists() && !path.join("remove").exists();
++        let (mut title, mut version) = (dir.clone(), String::new());
++        if let Ok(prop) = fs::read_to_string(path.join("module.prop")) {
++            for line in prop.lines() {
++                let Some((key, value)) = line.split_once('=') else {
++                    continue;
++                };
++                let value = value.trim();
++                match key.trim() {
++                    "name" if !value.is_empty() => title = value.to_string(),
++                    "version" if !value.is_empty() => version = value.to_string(),
++                    _ => {}
++                }
++            }
++        }
++        rows.push(RootModule { dir, title, version, enabled });
++    }
++    rows.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
++    Ok(rows)
++}
++
++/// Turn the module whose folder is `path` on, taking its `disable` mark
++/// away, or off, writing one.
++pub fn toggle(path: &str, enabled: bool) -> Result<(), String> {
++    let path = Path::new(path);
++    let mark: PathBuf = path.join("disable");
++    if enabled {
++        match fs::remove_file(&mark) {
++            Ok(()) => Ok(()),
++            Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(()),
++            Err(why) => Err(format!("{}: {why}", mark.display())),
++        }
++    } else {
++        fs::write(&mark, b"").map_err(|why| format!("{}: {why}", mark.display()))
++    }
++}
 diff --git a/crates/skyward/src/settings.rs b/crates/skyward/src/settings.rs
 index 8410434..a2d9d90 100644
 --- a/crates/skyward/src/settings.rs
@@ -901,7 +1007,7 @@ index 8410434..a2d9d90 100644
      file.sync_all().with_context(|| format!("write {WRITING}"))?;
      fs::rename(WRITING, FILE).with_context(|| format!("move {WRITING} over {FILE}"))?;
 diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
-index 06374c8..9e73316 100644
+index 06374c8..ef83f6c 100644
 --- a/crates/skyward/src/ui.rs
 +++ b/crates/skyward/src/ui.rs
 @@ -1,4 +1,5 @@
@@ -941,7 +1047,7 @@ index 06374c8..9e73316 100644
      FileRow, FileTask, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind, PartStop, Place,
 -    RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS,
 +    RenameRefused, RootEnd, RootInfo, RootMade, RootStage, RootStanding, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive,
-+    UsbLink, WebFrame, WebOut, WebPage, WebStanding, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, FRAME_HEIGHT, FRAME_WIDTH,
++    UsbLink, WebOut, WebPage, WebStanding, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, FRAME_HEIGHT, FRAME_WIDTH,
      INSTALL_UNFINISHED, USB_DRIVE,
  };
  use skyward_ui::fmt::TimeZone;
@@ -1165,7 +1271,7 @@ index 06374c8..9e73316 100644
      /// The install the system asked for, until the data partition it is in
      /// opens, or the user whose own files hold it unlocks them.
      pending: Option<Pending>,
-@@ -1235,6 +1391,29 @@ struct Pages<'a> {
+@@ -1235,6 +1391,39 @@ struct Pages<'a> {
      /// Asking GitHub for Skyward's newest release, and updating to it.
      skyward_checker: Option<updates::Worker>,
      skyward_updater: Option<updates::Worker>,
@@ -1192,10 +1298,20 @@ index 06374c8..9e73316 100644
 +    web_shown: Instant,
 +    /// The newest engine frame not yet drawn, when the rate limit held it.
 +    web_frame_pending: Option<u32>,
++    /// How many engine frames came in since `web_counted`, to tell the
++    /// engine's own pace in the log.
++    web_frames: u32,
++    web_counted: Instant,
++    /// How many frames were drawn since `frame_counted`, and how long
++    /// drawing and presenting them took, to tell the pace in the log.
++    frame_count: u32,
++    frame_drawn: Duration,
++    frame_present: Duration,
++    frame_counted: Instant,
      /// The terminal page's shell, from when the page first asks for one.
      shell: Option<pty::Shell>,
      /// The USB drive plugged in, looked for each second.
-@@ -1417,7 +1596,6 @@ impl<'a> Pages<'a> {
+@@ -1417,7 +1606,6 @@ impl<'a> Pages<'a> {
              read_at,
              asked: None,
              blanked: false,
@@ -1203,7 +1319,7 @@ index 06374c8..9e73316 100644
              fastboot,
              port_at,
              transfer,
-@@ -1428,6 +1606,7 @@ impl<'a> Pages<'a> {
+@@ -1428,6 +1616,7 @@ impl<'a> Pages<'a> {
              leave_at: None,
              request,
              installer: None,
@@ -1211,7 +1327,7 @@ index 06374c8..9e73316 100644
              pending: None,
              rescue_leaves: None,
              eraser: None,
-@@ -1450,6 +1629,17 @@ impl<'a> Pages<'a> {
+@@ -1450,6 +1639,23 @@ impl<'a> Pages<'a> {
              downloader: None,
              skyward_checker: None,
              skyward_updater: None,
@@ -1226,10 +1342,16 @@ index 06374c8..9e73316 100644
 +            web_pending: false,
 +            web_shown: Instant::now(),
 +            web_frame_pending: None,
++            web_frames: 0,
++            web_counted: Instant::now(),
++            frame_count: 0,
++            frame_drawn: Duration::ZERO,
++            frame_present: Duration::ZERO,
++            frame_counted: Instant::now(),
              shell: None,
              plugged: None,
              seen: None,
-@@ -1573,6 +1763,27 @@ impl<'a> Pages<'a> {
+@@ -1573,6 +1779,27 @@ impl<'a> Pages<'a> {
              });
              self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
          }
@@ -1257,7 +1379,7 @@ index 06374c8..9e73316 100644
          self.scanned_at = Instant::now();
          self.app.state.update_server = cfg.update.is_some();
          self.drive_at = Instant::now();
-@@ -1604,6 +1815,11 @@ impl<'a> Pages<'a> {
+@@ -1604,6 +1831,11 @@ impl<'a> Pages<'a> {
              self.app.set_fastboot(running, link);
              self.port_at = Instant::now();
          }
@@ -1269,7 +1391,7 @@ index 06374c8..9e73316 100644
          let (lit, shown) = self.show(now)?;
          self.wait(sleeper, uevents, now, lit, shown)?;
          let now = monotonic_ms();
-@@ -1635,6 +1851,11 @@ impl<'a> Pages<'a> {
+@@ -1635,6 +1867,11 @@ impl<'a> Pages<'a> {
          self.updates_told(now)?;
          self.skyward_told(now)?;
          self.decrypt_told(now)?;
@@ -1281,7 +1403,36 @@ index 06374c8..9e73316 100644
          self.shell_told()?;
          self.take_in(drive_told, now)?;
          self.offer_storage(now)
-@@ -1753,18 +1974,11 @@ impl<'a> Pages<'a> {
+@@ -1725,8 +1962,27 @@ impl<'a> Pages<'a> {
+             if self.app.take_dirty() || !self.surface.is_on() {
+                 let t0 = Instant::now();
+                 self.app.compose(&mut self.screen, &self.fonts, &self.info, &self.shown_clock, now);
++                let drawn = t0.elapsed();
++                let t1 = Instant::now();
+                 self.surface.present(&self.screen)?;
+-                eprintln!("frame {:?} in {} ms", self.app.screen(), t0.elapsed().as_millis());
++                let present = t1.elapsed();
++                self.frame_count += 1;
++                self.frame_drawn += drawn;
++                self.frame_present += present;
++                if self.frame_counted.elapsed() >= std::time::Duration::from_secs(2) {
++                    let n = self.frame_count.max(1);
++                    eprintln!(
++                        "frames {} for {:?}: draw {} ms, present {} ms",
++                        self.frame_count,
++                        self.app.screen(),
++                        self.frame_drawn.as_millis() / n as u128,
++                        self.frame_present.as_millis() / n as u128,
++                    );
++                    self.frame_count = 0;
++                    self.frame_drawn = Duration::ZERO;
++                    self.frame_present = Duration::ZERO;
++                    self.frame_counted = Instant::now();
++                }
+                 if let Some(path) = self.dump {
+                     fs::write(path, &self.screen.data).with_context(|| format!("write {}", path.display()))?;
+                 }
+@@ -1753,18 +2009,11 @@ impl<'a> Pages<'a> {
              // Lit, a panel that came on again switches to its fastest
              // refresh.
              self.surface.speed_up()?;
@@ -1304,7 +1455,7 @@ index 06374c8..9e73316 100644
          Ok((panel.is_some(), shown))
      }
  
-@@ -1780,9 +1994,10 @@ impl<'a> Pages<'a> {
+@@ -1780,9 +2029,10 @@ impl<'a> Pages<'a> {
          // gets at least a millisecond.
          let floor = if shown { 0 } else { 1 };
          let until_due = self.app.deadline(now).map(|d| d.saturating_sub(now) as i32);
@@ -1318,7 +1469,7 @@ index 06374c8..9e73316 100644
          sleeper.allow(self.may_sleep()?);
          let mut fds = vec![self.inputs.fd(), uevents.fd(), sleeper.fd()];
          if let Some(i) = &self.installer {
-@@ -1924,6 +2139,18 @@ impl Pages<'_> {
+@@ -1924,6 +2174,18 @@ impl Pages<'_> {
                  Told::Reboot(target) => self.rescue_leaves = Some(rescue_target(target)),
                  _ => {}
              }
@@ -1337,7 +1488,7 @@ index 06374c8..9e73316 100644
              self.app.install(ev, now);
              if finished {
                  self.installer = None;
-@@ -2367,6 +2594,14 @@ impl Pages<'_> {
+@@ -2367,6 +2629,14 @@ impl Pages<'_> {
                  self.closed = opening.closed;
                  show_closed(&mut self.app, &self.closed)?;
                  follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
@@ -1352,7 +1503,7 @@ index 06374c8..9e73316 100644
              }
              decrypt::Ended::Opened(Err(why)) => {
                  skyward_sys::kmsg(&format!("the data partition stays closed: {why}"))?;
-@@ -2382,6 +2617,9 @@ impl Pages<'_> {
+@@ -2382,6 +2652,9 @@ impl Pages<'_> {
              decrypt::Ended::Unlocked(Ok(still)) => {
                  self.closed = still;
                  show_closed(&mut self.app, &self.closed)?;
@@ -1362,7 +1513,7 @@ index 06374c8..9e73316 100644
              }
              decrypt::Ended::Unlocked(Err(why)) => {
                  skyward_sys::kmsg(&format!("what was entered did not open the user's files: {why}"))?;
-@@ -2412,6 +2650,121 @@ impl Pages<'_> {
+@@ -2412,6 +2685,121 @@ impl Pages<'_> {
          Ok(())
      }
  
@@ -1484,7 +1635,7 @@ index 06374c8..9e73316 100644
      /// What the terminal's shell wrote, and its end.
      fn shell_told(&mut self) -> Result<()> {
          let Some(sh) = &mut self.shell else { return Ok(()) };
-@@ -2495,11 +2848,152 @@ impl Pages<'_> {
+@@ -2495,12 +2883,165 @@ impl Pages<'_> {
              };
              // What the pages ask for in answer to the work done goes on
              // after it.
@@ -1515,15 +1666,19 @@ index 06374c8..9e73316 100644
 +                self.app.web_failed(format!("{e:#}"));
 +                self.browser = None;
 +                return;
-             }
++            }
 +        };
 +        let mut closed = false;
 +        let mut newest = None;
++        let mut received = false;
 +        for event in events {
 +            match event {
 +                // Only the newest frame of a batch is drawn: the ones before
 +                // it would be replaced before the panel sees them.
-+                browser::Event::Frame { sequence } => newest = Some(sequence),
++                browser::Event::Frame { sequence } => {
++                    newest = Some(sequence);
++                    received = true;
++                }
 +                browser::Event::Status { progress, can_back, can_forward, uri } => {
 +                    self.app.web_status(progress, can_back, can_forward, uri);
 +                }
@@ -1554,17 +1709,25 @@ index 06374c8..9e73316 100644
 +                    closed = true;
 +                    self.app.web_closed(reason);
 +                }
-+            }
-+        }
+             }
+         }
 +        if let Some(sequence) = newest {
 +            self.web_frame_pending = Some(sequence);
 +        }
++        if received {
++            self.web_frames += 1;
++            if self.web_counted.elapsed() >= std::time::Duration::from_secs(2) {
++                let seconds = self.web_counted.elapsed().as_secs_f32().max(0.5);
++                eprintln!("web fps {:.1}", self.web_frames as f32 / seconds);
++                self.web_frames = 0;
++                self.web_counted = Instant::now();
++            }
++        }
 +        if let Some(sequence) = self.web_frame_pending {
-+            if self.web_shown.elapsed() >= std::time::Duration::from_millis(33) {
++            if self.web_shown.elapsed() >= std::time::Duration::from_millis(16) {
 +                let (w, h) = host.frame_size();
 +                if (w, h) == (FRAME_WIDTH, FRAME_HEIGHT) {
-+                    let pixels = host.frame(sequence).to_vec();
-+                    self.app.web_frame(WebFrame { sequence, pixels });
++                    self.app.web_frame_copied(sequence, host.frame(sequence));
 +                    self.web_shown = Instant::now();
 +                }
 +                self.web_frame_pending = None;
@@ -1638,10 +1801,22 @@ index 06374c8..9e73316 100644
 +        while let Some(fx) = queue.pop_front() {
 +            eprintln!("effect {fx:?}");
 +            queue.extend(self.effect(fx, now)?);
-         }
++        }
          Ok(())
      }
-@@ -2583,6 +3077,56 @@ impl Pages<'_> {
+ 
+@@ -2561,6 +3102,10 @@ impl Pages<'_> {
+             }
+             Effect::Cancel => self.cancel_install(now)?,
+             Effect::ReadMounts => self.app.set_mounts(self.mounts()),
++            Effect::ReadRootModules => self.app.set_root_modules(crate::root_modules::read()),
++            Effect::ToggleRootModule { dir, enabled } => {
++                self.app.set_root_modules(crate::root_modules::toggle(&dir, enabled).and_then(|()| crate::root_modules::read()));
++            }
+             Effect::ReadSlots => self.app.set_boot_slots(read_slots()),
+             Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),
+             Effect::ReadSystems => self.systems()?.send(systems::Task::Read),
+@@ -2583,6 +3128,56 @@ impl Pages<'_> {
                  }
              }
              Effect::InstallSystem { size } => self.installer.as_ref().context("no installer holds a system")?.install_system(size),
@@ -1698,7 +1873,7 @@ index 06374c8..9e73316 100644
              // The decrypt page shows meanwhile that the work is
              // under way, and takes nothing more until it is done.
              Effect::OpenData => {
-@@ -2641,13 +3185,47 @@ impl Pages<'_> {
+@@ -2641,13 +3236,47 @@ impl Pages<'_> {
                  wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0 })
              }
              Effect::LeaveWlan => wlan_worker(&self.wlan)?.send(wlan::Command::Leave),
@@ -1747,7 +1922,7 @@ index 06374c8..9e73316 100644
                  self.skyward_checker = Some(updates::Worker::start(task, self.servers.clone())?);
              }
              // The zip goes into the recovery's own folder, which is
-@@ -2656,11 +3234,18 @@ impl Pages<'_> {
+@@ -2656,11 +3285,18 @@ impl Pages<'_> {
              Effect::UpdateSkyward(build) => {
                  ensure!(self.skyward_updater.is_none(), "Skyward is being updated already");
                  ensure!(self.installer.is_none(), "an installer is running already");
@@ -1767,7 +1942,7 @@ index 06374c8..9e73316 100644
              Effect::StopSkywardUpdate => self.skyward_updater.as_ref().context("Skyward is not being updated")?.stop(),
              // Logs that cannot be saved are the page's to report;
              // the recovery carries on.
-@@ -2719,6 +3304,129 @@ impl Pages<'_> {
+@@ -2719,6 +3355,129 @@ impl Pages<'_> {
              }
              Effect::EnterRecovery => self.enter_recovery()?,
              Effect::FileTransfer(on) => self.file_transfer(on, now)?,
@@ -1897,7 +2072,7 @@ index 06374c8..9e73316 100644
          }
          Ok(Vec::new())
      }
-@@ -3052,3 +3760,473 @@ impl Pages<'_> {
+@@ -3052,3 +3811,474 @@ impl Pages<'_> {
          Ok(())
      }
  }
@@ -1992,6 +2167,7 @@ index 06374c8..9e73316 100644
 +        WebOut::Reload => browser::Out::Reload,
 +        WebOut::Stop => browser::Out::Stop,
 +        WebOut::CancelDownload(id) => browser::Out::CancelDownload(id),
++        WebOut::Key(ch) => browser::Out::Key(ch),
 +        WebOut::TouchDown { x, y, id } => browser::Out::TouchDown(browser::Touch { x: x.into(), y: y.into(), id }),
 +        WebOut::TouchMove { x, y, id } => browser::Out::TouchMove(browser::Touch { x: x.into(), y: y.into(), id }),
 +        WebOut::TouchUp { x, y, id } => browser::Out::TouchUp(browser::Touch { x: x.into(), y: y.into(), id }),

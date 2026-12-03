@@ -14,17 +14,18 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `v0.5.1-onyx.5`（显示在「关于本机」与 `dmesg`） |
+| 版本 | `v0.5.1-onyx.6`（显示在「关于本机」与 `dmesg`） |
 | 镜像 | `recovery.img` · **104,857,600 字节**（整分区） |
-| SHA-256 | `4461465b880adc4e1f4ef286deae51481feea715b0e5500a3d753dbca381ca53` |
-| ramdisk | 62,985,005 字节（LZ4） |
-| 内含 skyward | 11,807,232 字节 · `61fff2fa5170fc96f7ab3b81b4f995ff53e993495e0efc321a0628d8cae1a954` |
+| SHA-256 | `60f79ecec7973de46643544b3423d625763a5278888b0d546508bdbc54462d03` |
+| ramdisk | 63,052,188 字节（LZ4） |
+| 内含 skyward | 11,906,720 字节 · `4dad37b12825dc441fc9422c95bb2b8ab0b7f856158637f39c8fc3aef7c514ac` |
 | 内含 system-init | 1,037,928 字节 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
 | 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
 | 原厂 recovery | 104,857,600 字节 · SHA-256 `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
 | 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 9 个补丁（编号 `0001`–`0010`，无 `0005`） |
 | Root 资产 | `assets/root/`：`kptools` + `kpimg` + `sukisu-nova.apk`（12,016,450 B）+ `libskyward_wpe_hook.so`（5,200 B），构建时打进 ramdisk |
 | 真机 | ⏳ **本版未在 onyx 刷入**（无设备）；同源代码在 K70 上已验证浏览器 / 一键 Root / 系统更新；onyx 最近一次真机仍是 `v0.3.1-onyx.4`（2026-11-19） |
+| 本版新增 | 浏览器顶栏按参考图重做并自动隐藏、中文拼音输入法、网页内输入直通、Root 模块管理页、引擎帧缓冲复用；**均未上机** |
 | 风险 | ⚠️ 需要解锁 bootloader；只刷 recovery 分区，详见[安装](docs/04-install.md)；一键 Root 会改 boot 分区，先读 [`docs/08-root.md`](docs/08-root.md) |
 
 > ⚠️ **本版未在 onyx 真机复验**：浏览器 / 一键 Root / 系统更新已在 K70（vermeer）同源验证；onyx 的镜像只做了编译与结构校验。`.3` 相对 `.2` 只改版本号来源（关于页 / Skyward 更新页改读 `[device] version`），不涉及机型相关逻辑。上机前请先读[已知问题](#已知问题摘要)，并留好原厂 recovery。
@@ -167,7 +168,7 @@ scripts/build-system-init.sh
 
 # 4) 打镜像并校验
 scripts/build-image.sh
-scripts/verify-image.sh out/skyward-v0.5.1-onyx.5-OS4.0.2.0.XOLCNXM.img
+scripts/verify-image.sh out/skyward-v0.5.1-onyx.6-OS4.0.2.0.XOLCNXM.img
 ```
 
 Windows 上有三个容易踩的点，脚本已经处理：`dlltool` 的系统临时目录不可写（改用仓库内 `tmp/`）、MSYS 的 `link.exe` 遮蔽 MSVC 链接器（强制 gnu 宿主工具链）、上游 `ramdisk.rs` 里有 Unix-only 代码（补丁 0001 用 `#[cfg(unix)]` 围起来）。
