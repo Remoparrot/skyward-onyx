@@ -5562,10 +5562,10 @@ index 255bb4a..045b466 100644
  #[derive(Clone, Debug, PartialEq, Eq)]
 diff --git a/crates/skyward-ui/src/app/web.rs b/crates/skyward-ui/src/app/web.rs
 new file mode 100644
-index 0000000..7c96e68
+index 0000000..02962dd
 --- /dev/null
 +++ b/crates/skyward-ui/src/app/web.rs
-@@ -0,0 +1,493 @@
+@@ -0,0 +1,495 @@
 +//! The browser page: the address it is on, what the engine draws there, and
 +//! how far the engine has come to drawing it.
 +//!
@@ -5781,20 +5781,20 @@ index 0000000..7c96e68
 +    /// How far the runtime, and then the engine, has come.
 +    pub fn web_stage(&mut self, stage: WebStanding) {
 +        self.state.web.stage = stage;
-+        self.dirty = true;
++        self.refresh();
 +    }
 +
 +    /// The runtime is in place: the engine is being started from it.
 +    pub fn web_preparing(&mut self) {
 +        self.state.web.stage = WebStanding::Prepared;
-+        self.dirty = true;
++        self.refresh();
 +    }
 +
 +    /// The engine is running, with nothing loaded yet.
 +    pub fn web_ready(&mut self) {
 +        self.state.web.stage = WebStanding::Running { progress: 0 };
 +        self.state.web.error = None;
-+        self.dirty = true;
++        self.refresh();
 +    }
 +
 +    /// The engine's news of one of its downloads: listed while it is there,
@@ -5808,7 +5808,7 @@ index 0000000..7c96e68
 +        while self.state.web.downloads.len() > 4 {
 +            self.state.web.downloads.remove(0);
 +        }
-+        self.dirty = true;
++        self.refresh();
 +    }
 +
 +    /// Where the engine's page is, and whether it can go back or forward.
@@ -5823,14 +5823,14 @@ index 0000000..7c96e68
 +            self.state.web.url = uri;
 +            self.state.web.fresh = false;
 +        }
-+        self.dirty = true;
++        self.refresh();
 +    }
 +
 +    /// The engine failed at something, in its own words. The page keeps
 +    /// running: the next load may well work.
 +    pub fn web_error(&mut self, why: String) {
 +        self.state.web.error = Some(why);
-+        self.dirty = true;
++        self.refresh();
 +    }
 +
 +    /// The page put its own keys up, or took them away: the screen's keys
@@ -5877,7 +5877,7 @@ index 0000000..7c96e68
 +    pub fn web_bar(&mut self, show: bool) {
 +        if self.state.web.bar != show {
 +            self.state.web.bar = show;
-+            self.dirty = true;
++            self.refresh();
 +        }
 +    }
 +
@@ -5906,7 +5906,7 @@ index 0000000..7c96e68
 +        let want = (FRAME_WIDTH * FRAME_HEIGHT * 4) as usize;
 +        if pixels.len() != want {
 +            self.state.web.error = Some(format!("the engine sent a frame of {} bytes, not {want}", pixels.len()));
-+            self.dirty = true;
++            self.refresh();
 +            return;
 +        }
 +        match &mut self.web_frame {
@@ -5916,7 +5916,9 @@ index 0000000..7c96e68
 +            }
 +            _ => self.web_frame = Some(WebFrame { sequence, pixels: pixels.to_vec() }),
 +        }
-+        self.dirty = true;
++        // The page draws the engine's picture into its own canvas, so a
++        // frame is not on the panel until the page is drawn again.
++        self.refresh();
 +    }
 +
 +    pub fn web_frame(&mut self, frame: WebFrame) {
@@ -5926,11 +5928,11 @@ index 0000000..7c96e68
 +                "the engine sent a frame of {} bytes, not {want}",
 +                frame.pixels.len()
 +            ));
-+            self.dirty = true;
++            self.refresh();
 +            return;
 +        }
 +        self.web_frame = Some(frame);
-+        self.dirty = true;
++        self.refresh();
 +    }
 +
 +    /// Load what is typed in the address bar. The address is taken as typed
@@ -6361,7 +6363,7 @@ index c9bd535..0133ae6 100644
 +pub use surface::Surface;
 +pub use theme::Theme;
 diff --git a/crates/skyward-ui/src/pages.rs b/crates/skyward-ui/src/pages.rs
-index fee3424..7a3a79f 100644
+index fee3424..6fbf60e 100644
 --- a/crates/skyward-ui/src/pages.rs
 +++ b/crates/skyward-ui/src/pages.rs
 @@ -1,8 +1,11 @@
@@ -6627,21 +6629,23 @@ index fee3424..7a3a79f 100644
      out.push(Hit { rect: card.rows[0], action: Action::Open(Screen::About) });
      out.extend(card.rows[1..].iter().zip(&opens).filter_map(|(&rect, open)| open.map(|action| Hit { rect, action })));
      y = card.bottom + t.m.card_gap;
-@@ -269,6 +447,8 @@ pub fn home(cx: &Ctx) -> Frame {
+@@ -269,6 +447,9 @@ pub fn home(cx: &Ctx) -> Frame {
          Row::new(l.pick(texts::page::BACKUP)).icon(BLUE, Icon::Backup),
          Row::new(l.pick(texts::page::RESTORE)).icon(PURPLE, Icon::Restore),
          Row::new(l.pick(texts::page::MOUNT)).icon(SLATE, Icon::Mount),
 +        Row::new(l.pick(["下载", "下載", "Download"])).icon(BLUE, Icon::Globe),
 +        Row::new(l.pick(["浏览器", "瀏覽器", "Browser"])).icon(BLUE, Icon::Terminal),
++        Row::new(l.pick(["Root 模块", "Root 模組", "Root modules"])).icon(GREEN, Icon::Layers),
          Row::new(l.pick(texts::page::DECRYPT)).icon(BLUE, Icon::Lock).trail(Trail::Value(fmt::data(l, &cx.state.data))),
      ]);
      out.extend(hits(&tools.rows, &[
-@@ -276,22 +456,32 @@ pub fn home(cx: &Ctx) -> Frame {
+@@ -276,22 +457,33 @@ pub fn home(cx: &Ctx) -> Frame {
          Action::Open(Screen::Backup),
          Action::Open(Screen::Restore),
          Action::Open(Screen::Mount),
 +        Action::Open(Screen::Download),
 +        Action::Open(Screen::Web),
++        Action::Open(Screen::RootModules),
          Action::Open(Screen::Decrypt),
      ]));
      y = tools.bottom + t.m.card_gap;
@@ -6676,7 +6680,7 @@ index fee3424..7a3a79f 100644
      // However little it holds, the page scrolls far enough to fold its bar
      // away.
      let height = fitted(t, system.bottom).max(t.m.h + fold.span.ceil() as u32);
-@@ -342,7 +532,23 @@ pub fn settings(cx: &Ctx) -> Frame {
+@@ -342,7 +534,23 @@ pub fn settings(cx: &Ctx) -> Frame {
      if let Some(r) = slider.below {
          out.push(Hit { rect: r, action: Action::Open(Screen::ScreenOff) });
      }
@@ -6701,7 +6705,7 @@ index fee3424..7a3a79f 100644
      let below = Row::new(l.pick(texts::settings::TOUCH_VIBRATION)).trail(Trail::Switch(s.vibrate));
      let vibration = widgets::slider_card(&mut c, t, f, y, Caption::Vibrate, l.pick(texts::settings::VIBRATION_INTENSITY), s.vibration, Some(below));
      out.push(Hit { rect: vibration.track, action: Action::Slider(Slider::Vibration) });
-@@ -355,15 +561,21 @@ pub fn settings(cx: &Ctx) -> Frame {
+@@ -355,15 +563,21 @@ pub fn settings(cx: &Ctx) -> Frame {
          Row::new(l.pick(texts::page::TIME_ZONE)).icon(ORANGE, Icon::Clock).trail(Trail::Value(s.zone_name())),
      ]);
      out.extend(hits(&general.rows, &[Action::Open(Screen::Language), Action::Open(Screen::TimeZone)]));
@@ -6726,7 +6730,7 @@ index fee3424..7a3a79f 100644
      let mut opens = vec![Action::Open(Screen::About)];
      if s.offers(Screen::SkywardUpdate) {
          let row = Row::new(l.pick(texts::page::SKYWARD_UPDATE));
-@@ -465,7 +677,7 @@ pub fn mount(cx: &Ctx) -> Frame {
+@@ -465,7 +679,7 @@ pub fn mount(cx: &Ctx) -> Frame {
  }
  
  /// Who made the recovery, as the About page names them under its version.
@@ -6735,7 +6739,7 @@ index fee3424..7a3a79f 100644
  
  /// About this device, modelled on the stock「我的设备」: the wordmark, the
  /// version and its author over a moving colour field, and the summary,
-@@ -482,13 +694,16 @@ pub fn about(cx: &Ctx) -> Frame {
+@@ -482,13 +696,16 @@ pub fn about(cx: &Ctx) -> Frame {
      let canvas = fit(c, t, bottom);
      let art = HeroArt {
          wordmark: widgets::wordmark(t, f, "Skyward", m.dp(233.7), m.dp(37.8)),
@@ -6753,7 +6757,7 @@ index fee3424..7a3a79f 100644
  /// The phone's processor by its marketing name in `l`, from the phone's
  /// settings, or else by its cores.
  fn soc(l: Lang, i: &DeviceInfo) -> Option<&str> {
-@@ -570,7 +785,7 @@ pub fn specs(cx: &Ctx) -> Frame {
+@@ -570,7 +787,7 @@ pub fn specs(cx: &Ctx) -> Frame {
          y = widgets::info_card(&mut c, t, f, y + gap, &[(l.pick(texts::specs::ANDROID_VERSION), fmt::android(l, r, i.security_patch.as_ref()))]);
      }
      y = widgets::info_card(&mut c, t, f, y + gap, &[
@@ -6762,7 +6766,7 @@ index fee3424..7a3a79f 100644
          (l.pick(texts::specs::KERNEL_VERSION), i.kernel.clone()),
      ]);
  
-@@ -668,8 +883,12 @@ fn data_status(cx: &Ctx, mut c: Canvas, icon: Icon, title: &str, note: Option<&s
+@@ -668,8 +885,12 @@ fn data_status(cx: &Ctx, mut c: Canvas, icon: Icon, title: &str, note: Option<&s
          out.push(Hit { rect: again, action: Action::OpenData });
      }
      let leave_cy = m.h as f32 - m.dp(64.0);
@@ -6777,7 +6781,7 @@ index fee3424..7a3a79f 100644
      out.push(Hit { rect: Rect::new(x - m.dp(80.0), leave_cy - m.dp(24.0), m.dp(160.0), m.dp(48.0)), action: Action::Skip });
      Frame { header: false, ..Frame::new(t, c, out, l.pick(texts::page::DECRYPT), 0.0) }
  }
-@@ -691,6 +910,14 @@ fn code(cx: &Ctx, mut c: Canvas, user: u32, keys: Keys, checking: bool) -> Frame
+@@ -691,6 +912,14 @@ fn code(cx: &Ctx, mut c: Canvas, user: u32, keys: Keys, checking: bool) -> Frame
      let room = m.w as f32 - m.title_x * 2.0;
      let more = widgets::centred(&mut c, &f.heading, &title, x, m.dp(130.0), m.dp(24.0), m.dp(TITLE_PITCH), t.pal.text, room);
      widgets::centred(&mut c, &f.body, note, x, m.dp(166.0) + more, m.sub_px, m.sub_pitch, t.pal.subtitle, room);
@@ -6792,7 +6796,7 @@ index fee3424..7a3a79f 100644
      let mut pattern = None;
      let bottom = match keys {
          Keys::Letters => {
-@@ -713,7 +940,7 @@ fn code(cx: &Ctx, mut c: Canvas, user: u32, keys: Keys, checking: bool) -> Frame
+@@ -713,7 +942,7 @@ fn code(cx: &Ctx, mut c: Canvas, user: u32, keys: Keys, checking: bool) -> Frame
          }
          Keys::Digits => {
              let top = m.h as f32 - widgets::keypad_height(t);
@@ -6801,7 +6805,7 @@ index fee3424..7a3a79f 100644
              if !checking {
                  out.extend(caps.into_iter().map(|(rect, cap)| Hit { rect, action: Action::Type(cap) }));
              }
-@@ -737,6 +964,9 @@ pub fn reboot(cx: &Ctx) -> Frame {
+@@ -737,6 +966,9 @@ pub fn reboot(cx: &Ctx) -> Frame {
      let mut c = page(cx);
      let mut out = Vec::new();
      let top = t.m.content_top;
@@ -6811,7 +6815,7 @@ index fee3424..7a3a79f 100644
      let mut y = widgets::section_first(&mut c, t, f, top, l.pick(texts::reboot::TO));
      let rows: Vec<Row> = REBOOT_TARGETS
          .iter()
-@@ -750,8 +980,10 @@ pub fn reboot(cx: &Ctx) -> Frame {
+@@ -750,8 +982,10 @@ pub fn reboot(cx: &Ctx) -> Frame {
          })
          .collect();
      let targets = widgets::list(&mut c, t, f, y, &rows);
@@ -6824,7 +6828,7 @@ index fee3424..7a3a79f 100644
      y = targets.bottom;
      if let Some(slot) = cx.info.slot {
          let next = match &s.boot_slots {
-@@ -762,9 +994,15 @@ pub fn reboot(cx: &Ctx) -> Frame {
+@@ -762,9 +996,15 @@ pub fn reboot(cx: &Ctx) -> Frame {
          };
          y = widgets::section(&mut c, t, f, y, l.pick(texts::slot::TITLE));
          let slots = widgets::list(&mut c, t, f, y, &[Row::new(l.pick(texts::reboot::NEXT_BOOT)).trail(Trail::Value(&next))]);
@@ -6841,7 +6845,7 @@ index fee3424..7a3a79f 100644
      let (label, danger) = confirm_label(Confirm::Reboot, cx.state);
      let track = widgets::confirm(&mut c, t, f, y + t.m.dp(28.0), label, danger, s.confirm);
      out.push(Hit { rect: track, action: Action::Confirm(Confirm::Reboot) });
-@@ -834,6 +1072,17 @@ pub fn install(cx: &Ctx) -> Frame {
+@@ -834,6 +1074,17 @@ pub fn install(cx: &Ctx) -> Frame {
      let signature = widgets::list(&mut c, t, f, y, &[check]);
      out.extend(hits(&signature.rows, &[Action::Toggle(Switch::Signature)]));
      let mut y = widgets::footnote(&mut c, t, f, signature.bottom, l.pick(texts::install::VERIFY_SIGNATURES_NOTE));
@@ -6859,7 +6863,7 @@ index fee3424..7a3a79f 100644
      if cx.state.recovery_partitions {
          let row = Row::new(l.pick(texts::install::FLASH_SKYWARD_AGAIN)).trail(Trail::Switch(cx.state.keep_recovery));
          let options = widgets::list(&mut c, t, f, y + t.m.card_gap, &[row]);
-@@ -883,18 +1132,31 @@ fn percent(share: f32) -> u32 {
+@@ -883,18 +1134,31 @@ fn percent(share: f32) -> u32 {
      (share * 100.0).floor() as u32
  }
  
@@ -6896,7 +6900,7 @@ index fee3424..7a3a79f 100644
          Some(
              Stage::Resizing | Stage::Flashing { .. } | Stage::Script { .. } | Stage::Signature { .. } | Stage::Allocating { .. } | Stage::Root { .. } | Stage::Storing,
          )
-@@ -959,10 +1221,10 @@ fn reflashed(c: &mut Canvas, cx: &Ctx, y: f32) -> f32 {
+@@ -959,10 +1223,10 @@ fn reflashed(c: &mut Canvas, cx: &Ctx, y: f32) -> f32 {
      }
  }
  
@@ -6911,7 +6915,7 @@ index fee3424..7a3a79f 100644
      if lines.is_empty() {
          return y;
      }
-@@ -971,6 +1233,13 @@ fn script_output(c: &mut Canvas, cx: &Ctx, y: f32, rows: &mut Option<Rows>) -> f
+@@ -971,6 +1235,13 @@ fn script_output(c: &mut Canvas, cx: &Ctx, y: f32, rows: &mut Option<Rows>) -> f
      y
  }
  
@@ -6925,7 +6929,7 @@ index fee3424..7a3a79f 100644
  /// The slots an image can be flashed to, each by its letter where the
  /// slot the phone runs from is known.
  fn pick_title(l: Lang, pick: Pick, current: Option<Slot>) -> String {
-@@ -1206,10 +1475,11 @@ pub fn installing(cx: &Ctx) -> Frame {
+@@ -1206,10 +1477,11 @@ pub fn installing(cx: &Ctx) -> Frame {
              widgets::footnote(&mut c, t, f, track.y + track.h, l.pick(texts::installing::CANCEL_RUNS_NOTHING))
          }
          Install::Scripting { stage, .. } => {
@@ -6939,7 +6943,7 @@ index fee3424..7a3a79f 100644
          }
          Install::Wiping => {
              let y = widgets::progress_card(&mut c, t, f, top, l.pick(texts::wipe::WIPING), factory_reset(s), None);
-@@ -1230,12 +1500,52 @@ pub fn installing(cx: &Ctx) -> Frame {
+@@ -1230,12 +1502,52 @@ pub fn installing(cx: &Ctx) -> Frame {
          }
          Install::Finished { outcome, damage } => finished(&mut c, cx, top, outcome, damage.as_ref(), &mut out, &mut rows),
      };
@@ -6993,7 +6997,7 @@ index fee3424..7a3a79f 100644
  }
  
  /// The package the system asked for, by the path it gave, at `y`.
-@@ -1313,7 +1623,7 @@ fn finished(
+@@ -1313,7 +1625,7 @@ fn finished(
              out.extend(hits(&next.rows, &[Action::RebootTo(Target::System), another]));
              let y = reflashed(c, cx, next.bottom);
              let y = afterwards_of(c, cx, y, true);
@@ -7002,7 +7006,7 @@ index fee3424..7a3a79f 100644
          }
          Outcome::SystemInstalled { name } => {
              let detail = installed::second_system(l, name);
-@@ -1364,7 +1674,7 @@ fn finished(
+@@ -1364,7 +1676,7 @@ fn finished(
              }
              let y = reflashed(c, cx, y);
              let y = afterwards_of(c, cx, y, false);
@@ -7011,7 +7015,7 @@ index fee3424..7a3a79f 100644
          }
      }
  }
-@@ -1460,8 +1770,14 @@ pub fn wipe(cx: &Ctx) -> Frame {
+@@ -1460,8 +1772,14 @@ pub fn wipe(cx: &Ctx) -> Frame {
  /// A page laid out above the on-screen keyboard: where the keyboard's top
  /// is, and its keys as touch targets.
  fn keyboard_hits(c: &mut Canvas, t: &Theme, f: &Fonts, s: &State, enter: &str, out: &mut Vec<Hit>) -> f32 {
@@ -7027,7 +7031,7 @@ index fee3424..7a3a79f 100644
      out.extend(keys.into_iter().map(|(rect, cap)| Hit { rect, action: Action::Type(cap) }));
      top
  }
-@@ -1887,25 +2203,47 @@ pub fn backup_job(cx: &Ctx) -> Frame {
+@@ -1887,25 +2205,47 @@ pub fn backup_job(cx: &Ctx) -> Frame {
  
  /// Tools for the experienced.
  pub fn advanced(cx: &Ctx) -> Frame {
@@ -7080,7 +7084,7 @@ index fee3424..7a3a79f 100644
      Frame::new(t, c, out, l.pick(texts::page::ADVANCED), top)
  }
  
-@@ -2006,6 +2344,57 @@ fn fs_held(l: Lang, row: &FsRow, data: &Data) -> String {
+@@ -2006,6 +2346,57 @@ fn fs_held(l: Lang, row: &FsRow, data: &Data) -> String {
      }
  }
  
@@ -7138,7 +7142,7 @@ index fee3424..7a3a79f 100644
  /// One partition: what it holds, what can be done to it, and a swipe to do
  /// what is chosen.
  pub fn filesystem(cx: &Ctx) -> Frame {
-@@ -2217,6 +2606,7 @@ pub fn update(cx: &Ctx) -> Frame {
+@@ -2217,6 +2608,7 @@ pub fn update(cx: &Ctx) -> Frame {
          y = if y == top { widgets::section_first(&mut c, t, f, y, online_update) } else { widgets::section(&mut c, t, f, y, online_update) };
          y = online(&mut c, cx, y, &mut out);
      }
@@ -7146,7 +7150,7 @@ index fee3424..7a3a79f 100644
      let next = match &s.boot_slots {
          Some(Ok(slots)) => Some(slots.active),
          _ => None,
-@@ -2345,10 +2735,36 @@ pub fn skyward_update(cx: &Ctx) -> Frame {
+@@ -2345,10 +2737,36 @@ pub fn skyward_update(cx: &Ctx) -> Frame {
      let top = t.m.content_top;
      let mut out = Vec::new();
      let y = widgets::section_first(&mut c, t, f, top, l.pick(texts::common::THIS_PHONE));
@@ -7185,7 +7189,7 @@ index fee3424..7a3a79f 100644
      let y = widgets::notes(&mut c, t, f, y + t.m.card_gap, l.pick(texts::common::NOTES), &points);
      Frame::new(t, fit(c, t, y), out, l.pick(texts::page::SKYWARD_UPDATE), top)
  }
-@@ -2385,71 +2801,535 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
+@@ -2385,71 +2803,535 @@ fn skyward_online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
      if !newest.newer || newest.build.is_none() {
          return y;
      }
@@ -7768,7 +7772,7 @@ index fee3424..7a3a79f 100644
  pub fn wlan(cx: &Ctx) -> Frame {
      let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
      let w = s.wlan.as_ref().expect("the WLAN page shows on a phone whose WLAN is brought up");
-@@ -2459,7 +3339,13 @@ pub fn wlan(cx: &Ctx) -> Frame {
+@@ -2459,7 +3341,13 @@ pub fn wlan(cx: &Ctx) -> Frame {
      let on = !matches!(w.power, Power::Off | Power::Failed(_));
      let switch = widgets::list(&mut c, t, f, top, &[Row::new(l.pick(texts::page::WLAN)).trail(Trail::Switch(on))]);
      out.extend(hits(&switch.rows, &[Action::Toggle(Switch::Wlan)]));
@@ -7783,7 +7787,7 @@ index fee3424..7a3a79f 100644
      match &w.power {
          Power::Off => y = widgets::footnote(&mut c, t, f, y, l.pick(texts::wlan::TURN_ON_NOTE)),
          Power::Failed(why) => y = widgets::footnote(&mut c, t, f, y, &texts::wlan::cant_turn_on(l, why)),
-@@ -3204,6 +4090,10 @@ pub fn systems(cx: &Ctx) -> Frame {
+@@ -3204,6 +4092,10 @@ pub fn systems(cx: &Ctx) -> Frame {
      };
      let starts = starting(systems);
      let chosen = s.system_pick.unwrap_or(starts);
@@ -7794,7 +7798,7 @@ index fee3424..7a3a79f 100644
      let second_role = l.pick(texts::systems::SECOND);
      // Boot partitions that hold a second system's image nothing is kept of
      // start neither system the page knows.
-@@ -3228,15 +4118,18 @@ pub fn systems(cx: &Ctx) -> Frame {
+@@ -3228,15 +4120,18 @@ pub fn systems(cx: &Ctx) -> Frame {
          Some(_) => Action::PickSystem(Who::Other),
          None => Action::Open(Screen::Install),
      };
@@ -7817,7 +7821,7 @@ index fee3424..7a3a79f 100644
                  let (label, danger) = confirm_label(Confirm::SwitchSystem, s);
                  let track = widgets::confirm(&mut c, t, f, y + t.m.dp(12.0), label, danger, s.confirm);
                  out.push(Hit { rect: track, action: Action::Confirm(Confirm::SwitchSystem) });
-@@ -3450,6 +4343,423 @@ pub fn unhandled(cx: &Ctx) -> Frame {
+@@ -3450,6 +4345,423 @@ pub fn unhandled(cx: &Ctx) -> Frame {
      Frame { back: false, ..Frame::new(t, c, out, l.pick(texts::unhandled::TITLE), top) }
  }
  

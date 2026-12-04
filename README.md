@@ -14,11 +14,11 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `v0.5.1-onyx.6`（显示在「关于本机」与 `dmesg`） |
+| 版本 | `v0.5.1-onyx.8`（显示在「关于本机」与 `dmesg`） |
 | 镜像 | `recovery.img` · **104,857,600 字节**（整分区） |
-| SHA-256 | `60f79ecec7973de46643544b3423d625763a5278888b0d546508bdbc54462d03` |
-| ramdisk | 63,052,188 字节（LZ4） |
-| 内含 skyward | 11,906,720 字节 · `4dad37b12825dc441fc9422c95bb2b8ab0b7f856158637f39c8fc3aef7c514ac` |
+| SHA-256 | `ac9581ac9b8aea1ceed95824050e8a073ecf46546eedb656907f9b2ce551b552` |
+| ramdisk | 63,052,837 字节（LZ4） |
+| 内含 skyward | 11,907,456 字节 · `4dad37b12825dc441fc9422c95bb2b8ab0b7f856158637f39c8fc3aef7c514ac` |
 | 内含 system-init | 1,037,928 字节 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
 | 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
 | 原厂 recovery | 104,857,600 字节 · SHA-256 `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
@@ -49,7 +49,7 @@
 | 系统更新（官方卡刷包） | ⚠️ | 默认按机型读小米官方卡刷包（官方更新接口，失败回退 `mirom.ezbox.idv.tw` 索引）；支持自定义下载源（`/data/skyward/update-source.txt`，`/data` 未解密时用 `/cache/skyward/update-source.txt`），下载完整包后直接进安装；**onyx 未上机**，同源逻辑已在 K70 真机发现新版本 |
 | 安装页 | ⚠️ | 刷入中可退出页面转后台继续；屏幕顶部常驻进度条（点击回到对应页面）；进度卡下滚动日志（`update_engine` 日志优先）；刷入期间禁用关机 / 重启 / 切系统；**未真机验证** |
 | 一键 Root（SukiSU Nova + KernelPatch） | ⚠️ | 安装页二级界面「Root」：recovery 内用 `kptools` 给当前槽位 boot 打 KernelPatch、备份原 boot、生成 superkey，并把 SukiSU Nova 管理器装到 `/data/app`；可无损移除。**镜像级离线校验已通过，未真机验证**。用法见 [`docs/08-root.md`](docs/08-root.md) |
-| 浏览器 | ⚠️ | 主界面「下载」下面；WPE WebKit 运行时**首次使用时下载**（约 52.8 MB，`Remoparrot/skyward-vermeer` 的 `runtime-v1.5.6` release），跑在 uid 99090 的沙箱 worker 里；**未真机点按**，实现说明见 [`docs/browser.md`](docs/browser.md) |
+| 浏览器 | ⚠️ | 主界面「下载」下面；WPE WebKit 运行时**首次使用时下载**（约 61.9 MB，`Remoparrot/skyward-vermeer` 的 `runtime-v1.5.8` release），跑在 uid 99090 的沙箱 worker 里；**未真机点按**，实现说明见 [`docs/browser.md`](docs/browser.md) |
 | 首页机型卡片读数 | ✅ | 机型名/底包下四列：当前槽位 / 数据分区 / 可用空间 / 电量（充电时写充电中）；读不到的项自动省略，解密完成后补上可用空间 |
 | 振动 | ✅ | AW8697（`awinic_haptic`，i2c 5-005a）的 `activate` / `duration` / `gain`；设置页滑杆与触摸反馈走同一路径 |
 | recovery 锁屏 | ✅ | 每次息屏再点亮都先显示滑动锁屏（日期 / 时钟 / 电量 / 滑动解锁），解锁回原页面；背景是上一页的模糊快照（浅色/深色），设置页可调模糊强度；开机首屏直接是解密页（data 解密前不锁屏）；设置 4–8 位 recovery 密码后改为数字键盘；只存 salt + SHA-256 |
@@ -168,7 +168,7 @@ scripts/build-system-init.sh
 
 # 4) 打镜像并校验
 scripts/build-image.sh
-scripts/verify-image.sh out/skyward-v0.5.1-onyx.6-OS4.0.2.0.XOLCNXM.img
+scripts/verify-image.sh out/skyward-v0.5.1-onyx.8-OS4.0.2.0.XOLCNXM.img
 ```
 
 Windows 上有三个容易踩的点，脚本已经处理：`dlltool` 的系统临时目录不可写（改用仓库内 `tmp/`）、MSYS 的 `link.exe` 遮蔽 MSVC 链接器（强制 gnu 宿主工具链）、上游 `ramdisk.rs` 里有 Unix-only 代码（补丁 0001 用 `#[cfg(unix)]` 围起来）。

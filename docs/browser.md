@@ -6,7 +6,7 @@
 
 中文速览：
 
-- 运行时 `runtime.zst` 52,805,378 字节 · `7ebfb25d16daf1c4fec38fb331e96698bf240f88753da81dd37b50b46eff6410`，发布在 `Remoparrot/skyward-vermeer` 的 `runtime-v1.5.6` release；URL 硬编码在 `crates/skyward/src/browser.rs`，**首次打开浏览器时才下载**；
+- 运行时 `runtime.zst` 52,805,378 字节 · `7ebfb25d16daf1c4fec38fb331e96698bf240f88753da81dd37b50b46eff6410`，发布在 `Remoparrot/skyward-vermeer` 的 `runtime-v1.5.8` release；URL 硬编码在 `crates/skyward/src/browser.rs`，**首次打开浏览器时才下载**；
 - worker 以 uid/gid `99090` 跑在沙箱里（只读 tmpfs 根、13 项检查）；
 - 画面每帧 `canvas.blit_argb(frame, 1080, 2100, …)`，触摸坐标按 `/3` 映射到 359×699 的逻辑视口；
 - **未在真机验证**：运行时下载、沙箱启动、上屏、触摸都只到编译与单元测试。

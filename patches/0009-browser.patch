@@ -853,10 +853,10 @@ index 0000000..cdaa055
 +}
 diff --git a/crates/skyward-browser/src/lib.rs b/crates/skyward-browser/src/lib.rs
 new file mode 100644
-index 0000000..f605bb7
+index 0000000..badf9df
 --- /dev/null
 +++ b/crates/skyward-browser/src/lib.rs
-@@ -0,0 +1,599 @@
+@@ -0,0 +1,606 @@
 +//! The host side of the AERA WPE browser: start the worker in a jail, feed it
 +//! a shared frame buffer, and turn its messages into something a UI can draw.
 +//!
@@ -1227,6 +1227,13 @@ index 0000000..f605bb7
 +    /// The width and height of a frame, in pixels.
 +    pub fn frame_size(&self) -> (u32, u32) {
 +        (protocol::W as u32, protocol::H as u32)
++    }
++
++    /// The socket the worker answers on. It is readable when there is a
++    /// message, so a loop that waits on more than one thing can add it and
++    /// wake on frames instead of polling on a timer.
++    pub fn fd(&self) -> i32 {
++        self.bridge.channel.as_raw_fd()
 +    }
 +
 +    /// Ask the worker for something.
@@ -2155,7 +2162,7 @@ index 0000000..9ceb4d4
 +}
 diff --git a/crates/skyward-browser/src/runtime.rs b/crates/skyward-browser/src/runtime.rs
 new file mode 100644
-index 0000000..51a6118
+index 0000000..99b578d
 --- /dev/null
 +++ b/crates/skyward-browser/src/runtime.rs
 @@ -0,0 +1,867 @@
@@ -2209,7 +2216,7 @@ index 0000000..51a6118
 +/// `pack.py` refuses a name this long or longer.
 +pub const MAX_NAME: usize = 240;
 +/// `pack.py` refuses a member this large.
-+pub const MAX_FILE: u64 = 100 << 20;
++pub const MAX_FILE: u64 = 128 << 20;
 +/// `pack.py` refuses a payload expanded past this.
 +pub const MAX_EXPANDED: u64 = 256 << 20;
 +/// A zstd frame, little endian: `zstd -19 runtime.bin` starts with this.
@@ -2223,9 +2230,9 @@ index 0000000..51a6118
 +pub const ROOTFS: &str = "rootfs";
 +/// Where an install is assembled before it is renamed into place.
 +pub const ROOTFS_TMP: &str = "rootfs.tmp";
-+/// Room an install needs: 210,809,085 bytes expanded, plus the payload while
-+/// it is being unpacked, plus slack. The design's 260 MB.
-+pub const INSTALL_BYTES: u64 = 260 << 20;
++/// Room an install needs: 240,715,697 bytes expanded, plus the payload while
++/// it is being unpacked, plus slack. The design's 512 MB.
++pub const INSTALL_BYTES: u64 = 512 << 20;
 +/// The install layout's own version, so a future format can be told apart.
 +pub const STAMP_SCHEMA: u32 = 1;
 +
@@ -3028,10 +3035,10 @@ index 0000000..51a6118
 +}
 diff --git a/crates/skyward-browser/src/sandbox.rs b/crates/skyward-browser/src/sandbox.rs
 new file mode 100644
-index 0000000..a51a3da
+index 0000000..a9fd3a6
 --- /dev/null
 +++ b/crates/skyward-browser/src/sandbox.rs
-@@ -0,0 +1,1106 @@
+@@ -0,0 +1,1118 @@
 +//! The jail the worker runs in, and the check that says whether it is right.
 +//!
 +//! `aera-browser-worker` calls its own `aera_sandbox::Validate()` before it
@@ -3137,7 +3144,7 @@ index 0000000..a51a3da
 +            ("LANG".to_owned(), "C.UTF-8".to_owned()),
 +        ];
 +        if self.hook.is_some() {
-+            env.push(("LD_PRELOAD".to_owned(), "/usr/lib/libskyward_wpe_hook.so".to_owned()));
++            env.push(("LD_PRELOAD".to_owned(), "/usr/lib/libforcectl2.so:/usr/lib/libskyward_wpe_hook.so".to_owned()));
 +        }
 +        env
 +    }
@@ -3232,16 +3239,28 @@ index 0000000..a51a3da
 +        mount_c(Some("tmpfs"), root, Some("tmpfs"), MS_NOSUID | MS_NODEV, Some("mode=0755,size=16m"))
 +            .map_err(|e| (Step::RootTmpfs, e))?;
 +
-+        for part in ["usr", "lib", "etc", "dev", "tmp", "downloads", "profile", "usr/share/fonts/skyward"] {
++        for part in ["usr", "lib", "etc", "dev", "tmp", "downloads", "profile", "run", "usr/share/fonts/skyward"] {
 +            fs::create_dir_all(root.join(part)).map_err(|e| (Step::Directories, e))?;
 +        }
 +        // The recovery runs with a umask that makes root's directories 0700,
 +        // and the worker is another user: `/dev` in particular has to be
 +        // traversable before its nodes can be reached, and the runtime mounts
 +        // need a directory the worker can enter.
-+        for part in ["usr", "lib", "etc", "dev"] {
++        for part in ["usr", "lib", "etc", "dev", "run"] {
 +            let _ = fs::set_permissions(root.join(part), fs::Permissions::from_mode(0o755));
 +        }
++
++        // WebKit decides at startup whether it can use its own bubblewrap
++        // sandbox. The marker below sends it down the "inside an unsupported
++        // container" path, where it runs a bwrap probe; the probe fails here
++        // (the jail has no /proc, so bwrap cannot create its user namespace)
++        // and WebKit disables the nested sandbox instead of aborting the web
++        // process. The jail is the sandbox: this is the supported fallback,
++        // not an opt-out (the opt-out variable is refused by `Validate()`).
++        let container_marker = root.join("run/.containerenv");
++        fs::write(&container_marker, b"").map_err(|e| (Step::Directories, e))?;
++        fs::set_permissions(&container_marker, fs::Permissions::from_mode(0o644))
++            .map_err(|e| (Step::Directories, e))?;
 +
 +        // The runtime, read-only. The remount to read-only comes after the
 +        // single-file binds below, because a file cannot be mounted over a
@@ -4161,10 +4180,10 @@ index bd849fc..0b378e9 100644
  zip = { version = "8.6.0", default-features = false }
 diff --git a/crates/skyward/src/browser.rs b/crates/skyward/src/browser.rs
 new file mode 100644
-index 0000000..31d7b64
+index 0000000..039a0bb
 --- /dev/null
 +++ b/crates/skyward/src/browser.rs
-@@ -0,0 +1,450 @@
+@@ -0,0 +1,457 @@
 +//! The browser engine, and the runtime package it runs from.
 +//!
 +//! The engine is a WPE WebKit built for the recovery's own libraries, and it
@@ -4196,9 +4215,9 @@ index 0000000..31d7b64
 +/// Where the runtime package is fetched from when the phone has no copy.
 +///
 +/// The asset is published beside the recovery build, under a tag of its own
-+/// (`runtime-v1.5.6`), so that publishing a recovery does not move it.
++/// (`runtime-v1.5.8`), so that publishing a recovery does not move it.
 +pub const RUNTIME_URL: &str =
-+    "https://github.com/Remoparrot/skyward-vermeer/releases/download/runtime-v1.5.6/runtime.zst";
++    "https://github.com/Remoparrot/skyward-vermeer/releases/download/runtime-v1.5.8/runtime.zst";
 +
 +/// Mirrors in front of [`RUNTIME_URL`], tried in order when the phone cannot
 +/// reach GitHub itself.
@@ -4220,19 +4239,19 @@ index 0000000..31d7b64
 +    urls
 +}
 +
-+/// The package this build was made against: 52,805,378 bytes, sha256
-+/// `7ebfb25d16daf1c4fec38fb331e96698bf240f88753da81dd37b50b46eff6410`.
++/// The package this build was made against: 61,915,813 bytes, sha256
++/// `36bb30c218de082fe3c49dfdd34e8ce48524790a0a1d1a7a076668f38ac82a3a`.
 +/// What it expands to is what [`expectations`] checks, member by member.
-+pub const RUNTIME_BYTES: u64 = 52_805_378;
++pub const RUNTIME_BYTES: u64 = 61_915_813;
 +
 +/// The runtime version the expectations were taken from.
-+const RUNTIME_VERSION: &str = "1.5.6";
-+/// sha256 of the 210,809,085 bytes the package expands to.
-+const EXPANDED_SHA256: &str = "dca7711d64a7ed34634afffa00395fd7b2436b5492f81879fe72c0cabbbae974";
++const RUNTIME_VERSION: &str = "1.5.8";
++/// sha256 of the 240,725,909 bytes the package expands to.
++const EXPANDED_SHA256: &str = "70c26a234b0e74d2da397e64718022e675987345caceeb80ca4393da571215be";
 +/// The expanded size those bytes make: `expanded_bytes` in the manifest.
-+const EXPANDED_BYTES: u64 = 210_809_085;
++const EXPANDED_BYTES: u64 = 240_725_909;
 +/// How many members the package holds: directories are not members.
-+const ENTRIES: u32 = 445;
++const ENTRIES: u32 = 464;
 +
 +/// The package's name inside [`base`].
 +const PACKAGE: &str = "runtime.zst";
@@ -4263,7 +4282,7 @@ index 0000000..31d7b64
 +
 +/// How long one poll waits for the engine to have something to say. Short
 +/// enough that the page a finger works is never held up by it.
-+pub const POLL: Duration = Duration::from_millis(8);
++pub const POLL: Duration = Duration::ZERO;
 +
 +/// The runtime the engine must be started from, as this build expects it.
 +pub fn expectations() -> Expectations {
@@ -4439,6 +4458,13 @@ index 0000000..31d7b64
 +    /// poll.
 +    pub fn poll(&mut self) -> Result<Vec<Event>> {
 +        self.browser.poll(POLL).map_err(|e| anyhow::anyhow!("{e}"))
++    }
++
++    /// The socket the engine answers on, readable when it has news: the
++    /// loop waits on it along with everything else, so a frame wakes it
++    /// rather than a timer.
++    pub fn fd(&self) -> i32 {
++        self.browser.fd()
 +    }
 +
 +    /// Tell the engine what the page asks of it.

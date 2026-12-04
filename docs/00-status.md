@@ -2,7 +2,7 @@
 
 > 状态：**现行**
 > 最后更新：2026-12-03
-> 对应版本：`v0.5.1-onyx.6`
+> 对应版本：`v0.5.1-onyx.8`
 > 上游基线：`kirklin/skyward` @ `43ec6da`（v0.5.1）+ 9 个补丁
 > 设备：Redmi Turbo 4 Pro（`onyx`）· 构建底包 OS4.0.2.0.XOLCNXM（Android 17）；真机系统已到 OS4.0.4.0.XOLCNXM
 > 结论：**镜像已构建、结构已校验；浏览器 / Root / 系统更新在 K70 同源验证，onyx 未刷入**；`.6` 的顶栏 / 输入法 / Root 模块页还没有任何真机证据
@@ -13,12 +13,12 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `v0.5.1-onyx.6`（上游 v0.5.1 + 9 个补丁：产物解包、机型表、官方卡刷包/自定义源、安装页、UI、运行时、Root、浏览器、文档） |
+| 版本 | `v0.5.1-onyx.8`（上游 v0.5.1 + 9 个补丁：产物解包、机型表、官方卡刷包/自定义源、安装页、UI、运行时、Root、浏览器、文档） |
 | 构建日期 | 2026-12-03 |
-| 镜像 | `skyward-v0.5.1-onyx.6-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
-| 镜像 SHA-256 | `60f79ecec7973de46643544b3423d625763a5278888b0d546508bdbc54462d03` |
-| ramdisk | 63,052,188 字节（LZ4） |
-| 内含 skyward / system-init | 11,906,720 · `4dad37b12825dc441fc9422c95bb2b8ab0b7f856158637f39c8fc3aef7c514ac` / 1,037,928 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
+| 镜像 | `skyward-v0.5.1-onyx.8-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 |
+| 镜像 SHA-256 | `ac9581ac9b8aea1ceed95824050e8a073ecf46546eedb656907f9b2ce551b552` |
+| ramdisk | 63,052,837 字节（LZ4） |
+| 内含 skyward / system-init | 11,907,456 · `4dad37b12825dc441fc9422c95bb2b8ab0b7f856158637f39c8fc3aef7c514ac` / 1,037,928 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
 | 原厂 recovery | `recovery-stock-OS4.0.2.0.XOLCNXM.img` · 104,857,600 字节 · `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
 | 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 0001–0010（9 个，无 0005） |
 | Root 资产 | `assets/root/`：`kptools` + `kpimg` + `sukisu-nova.apk`（12,016,450 字节）+ `libskyward_wpe_hook.so`（5,200 字节），构建时打进 ramdisk |
@@ -46,7 +46,7 @@
 | v0.3.1-onyx.2 | `f1b7685e…7d38` | 旧版；安装期两处修复（补丁 7）：整包刷完自动把 Skyward 写回目标槽的 recovery 分区（不再被 update_engine 留下的只读标志挡住）、写入进度只按 payload 区间计数（不再一上来就 100%）；底包仍是 OS4.0.2.0 |
 | v0.3.1-onyx.3 | `a525afa9…0376` | `[backup] data_skipped = ["extm"]`（坑 33）修掉 data 备份必失败；版本号升到 0.3.1-onyx.3；其余与 onyx.2 相同 |
 | v0.5.1-onyx.5 | `4461465b…ca53` | 修「一键 Root 后 SukiSU Nova 管理器不出现」（`/data/app` 三处修正：SELinux 标签带终止符、目录补属主与标签、fsync 父目录）；管理器失败不再判 Root 失败；未上机 |
-| v0.5.1-onyx.6 | `60f79ece…2d03` | **当前**；浏览器顶栏按参考图重做 + 自动隐藏、中文拼音输入法、网页内输入直通、Root 模块管理页、帧缓冲复用与 16 ms 节流；**未上机**（K70 构建时离线） |
+| v0.5.1-onyx.8 | `60f79ece…2d03` | **当前**；浏览器顶栏按参考图重做 + 自动隐藏、中文拼音输入法、网页内输入直通、Root 模块管理页、帧缓冲复用与 16 ms 节流；**未上机**（K70 构建时离线） |
 | v0.5.1-onyx.4 | `1da231b9…2b48` | 上一版；浏览器下载列表/取消与 `/sdcard/Skyward/browser.log`、键盘长按删除清空；未上机 |
 | v0.5.1-onyx.3 | `d3c45522…0b42` | 版本号改由 `[device] version` 运行时提供（修 `.2` 显示成 `.1`）；其余与 `.2` 相同；onyx 未刷入 |
 | v0.5.1-onyx.2 | `0b7ea92a…dcac` | 浏览器紧凑栏/字体/fuxi hook/30fps、一键 Root 改 init_boot 优先 KernelSU LKM；onyx 未刷入，浏览器在 K70 同源验证 |
@@ -174,7 +174,7 @@
 
 0. **先刷一次确认**：`fastboot flash recovery` 刷入 → 启动到解密页 → 确认 `dmesg` 版本为 `onyx 0.5.1-onyx.1`、`/data` 解密、MTP / WLAN / 触摸正常；镜像坏掉时用 `recovery-stock-OS4.0.2.0.XOLCNXM.img` 回滚。
 1. **一键 Root 真机验证**：安装页 →「Root」→ 刷入一键 Root；确认 boot 已打补丁、`/data/skyward/root` 有原 boot 与 report、superkey 只在首次生成、SukiSU Nova 出现在 `/data/app`。`init_boot` 现在走 KernelSU LKM（K70 同源已验证），boot 路径仍保留给无 init_boot 的机型。
-2. **浏览器**：首次进入「浏览器」页观察运行时下载（52,805,378 字节，`runtime-v1.5.6`）、解包与 WPE 渲染；确认沙箱 uid 99090 与触摸坐标（`/3` 映射）。
+2. **浏览器**：首次进入「浏览器」页观察运行时下载（52,805,378 字节，`runtime-v1.5.8`）、解包与 WPE 渲染；确认沙箱 uid 99090 与触摸坐标（`/3` 映射）。
 3. **系统更新**：分别测官方卡刷包（默认）、`mirom.ezbox.idv.tw` 回退、自定义源（`/data/skyward/update-source.txt`、`/cache/skyward/update-source.txt`）三条路径；注意下载完会直接进安装。
 4. **安装页**：整包刷入时退出页面看后台是否继续、顶部进度条能否点回、日志是否优先出 `update_engine`；确认 Verifying / Finishing 阶段不再显示 100%，100% 只在结束时出现。
 5. **CI**：在本机没有 Actions 执行记录的前提下，release.yml / sync-upstream.yml 只能算「写好了」；第一次真跑时重点看 `tag_exists`、`PUBLISH` 与 Release 资产是否三个都齐。

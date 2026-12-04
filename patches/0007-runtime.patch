@@ -1007,7 +1007,7 @@ index 8410434..a2d9d90 100644
      file.sync_all().with_context(|| format!("write {WRITING}"))?;
      fs::rename(WRITING, FILE).with_context(|| format!("move {WRITING} over {FILE}"))?;
 diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
-index 06374c8..ef83f6c 100644
+index 06374c8..269b57f 100644
 --- a/crates/skyward/src/ui.rs
 +++ b/crates/skyward/src/ui.rs
 @@ -1,4 +1,5 @@
@@ -1455,7 +1455,7 @@ index 06374c8..ef83f6c 100644
          Ok((panel.is_some(), shown))
      }
  
-@@ -1780,9 +2029,10 @@ impl<'a> Pages<'a> {
+@@ -1780,9 +2029,15 @@ impl<'a> Pages<'a> {
          // gets at least a millisecond.
          let floor = if shown { 0 } else { 1 };
          let until_due = self.app.deadline(now).map(|d| d.saturating_sub(now) as i32);
@@ -1466,10 +1466,27 @@ index 06374c8..ef83f6c 100644
 +        // A URL download and a web page being read tell how they go over
 +        // channels, not a file descriptor: the loop looks again soon.
 +        let timeout = if self.url_downloader.is_some() || self.web_fetcher.is_some() { timeout.min(100) } else { timeout };
++        // A page being read paints on the engine's own clock: a frame is
++        // worth a look the moment it lands, not after the next whole
++        // second the loop would otherwise sleep.
++        let running = self.app.screen() == Screen::Web && self.browser.is_some();
++        let timeout = if running { timeout.min(16) } else { timeout };
          sleeper.allow(self.may_sleep()?);
          let mut fds = vec![self.inputs.fd(), uevents.fd(), sleeper.fd()];
          if let Some(i) = &self.installer {
-@@ -1924,6 +2174,18 @@ impl Pages<'_> {
+@@ -1833,6 +2088,11 @@ impl<'a> Pages<'a> {
+         if let Some(s) = &self.systems_worker {
+             fds.push(s.fd());
+         }
++        if running {
++            if let Some(b) = &self.browser {
++                fds.push(b.fd());
++            }
++        }
+         fds.push(self.readings.fd());
+         wait(&fds, timeout)
+     }
+@@ -1924,6 +2184,18 @@ impl Pages<'_> {
                  Told::Reboot(target) => self.rescue_leaves = Some(rescue_target(target)),
                  _ => {}
              }
@@ -1488,7 +1505,7 @@ index 06374c8..ef83f6c 100644
              self.app.install(ev, now);
              if finished {
                  self.installer = None;
-@@ -2367,6 +2629,14 @@ impl Pages<'_> {
+@@ -2367,6 +2639,14 @@ impl Pages<'_> {
                  self.closed = opening.closed;
                  show_closed(&mut self.app, &self.closed)?;
                  follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
@@ -1503,7 +1520,7 @@ index 06374c8..ef83f6c 100644
              }
              decrypt::Ended::Opened(Err(why)) => {
                  skyward_sys::kmsg(&format!("the data partition stays closed: {why}"))?;
-@@ -2382,6 +2652,9 @@ impl Pages<'_> {
+@@ -2382,6 +2662,9 @@ impl Pages<'_> {
              decrypt::Ended::Unlocked(Ok(still)) => {
                  self.closed = still;
                  show_closed(&mut self.app, &self.closed)?;
@@ -1513,7 +1530,7 @@ index 06374c8..ef83f6c 100644
              }
              decrypt::Ended::Unlocked(Err(why)) => {
                  skyward_sys::kmsg(&format!("what was entered did not open the user's files: {why}"))?;
-@@ -2412,6 +2685,121 @@ impl Pages<'_> {
+@@ -2412,6 +2695,121 @@ impl Pages<'_> {
          Ok(())
      }
  
@@ -1635,7 +1652,7 @@ index 06374c8..ef83f6c 100644
      /// What the terminal's shell wrote, and its end.
      fn shell_told(&mut self) -> Result<()> {
          let Some(sh) = &mut self.shell else { return Ok(()) };
-@@ -2495,12 +2883,165 @@ impl Pages<'_> {
+@@ -2495,12 +2893,165 @@ impl Pages<'_> {
              };
              // What the pages ask for in answer to the work done goes on
              // after it.
@@ -1709,8 +1726,8 @@ index 06374c8..ef83f6c 100644
 +                    closed = true;
 +                    self.app.web_closed(reason);
 +                }
-             }
-         }
++            }
++        }
 +        if let Some(sequence) = newest {
 +            self.web_frame_pending = Some(sequence);
 +        }
@@ -1731,8 +1748,8 @@ index 06374c8..ef83f6c 100644
 +                    self.web_shown = Instant::now();
 +                }
 +                self.web_frame_pending = None;
-+            }
-+        }
+             }
+         }
 +        if closed {
 +            self.browser = None;
 +            self.web_frame_pending = None;
@@ -1805,7 +1822,7 @@ index 06374c8..ef83f6c 100644
          Ok(())
      }
  
-@@ -2561,6 +3102,10 @@ impl Pages<'_> {
+@@ -2561,6 +3112,10 @@ impl Pages<'_> {
              }
              Effect::Cancel => self.cancel_install(now)?,
              Effect::ReadMounts => self.app.set_mounts(self.mounts()),
@@ -1816,7 +1833,7 @@ index 06374c8..ef83f6c 100644
              Effect::ReadSlots => self.app.set_boot_slots(read_slots()),
              Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),
              Effect::ReadSystems => self.systems()?.send(systems::Task::Read),
-@@ -2583,6 +3128,56 @@ impl Pages<'_> {
+@@ -2583,6 +3138,56 @@ impl Pages<'_> {
                  }
              }
              Effect::InstallSystem { size } => self.installer.as_ref().context("no installer holds a system")?.install_system(size),
@@ -1873,7 +1890,7 @@ index 06374c8..ef83f6c 100644
              // The decrypt page shows meanwhile that the work is
              // under way, and takes nothing more until it is done.
              Effect::OpenData => {
-@@ -2641,13 +3236,47 @@ impl Pages<'_> {
+@@ -2641,13 +3246,47 @@ impl Pages<'_> {
                  wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0 })
              }
              Effect::LeaveWlan => wlan_worker(&self.wlan)?.send(wlan::Command::Leave),
@@ -1922,7 +1939,7 @@ index 06374c8..ef83f6c 100644
                  self.skyward_checker = Some(updates::Worker::start(task, self.servers.clone())?);
              }
              // The zip goes into the recovery's own folder, which is
-@@ -2656,11 +3285,18 @@ impl Pages<'_> {
+@@ -2656,11 +3295,18 @@ impl Pages<'_> {
              Effect::UpdateSkyward(build) => {
                  ensure!(self.skyward_updater.is_none(), "Skyward is being updated already");
                  ensure!(self.installer.is_none(), "an installer is running already");
@@ -1942,7 +1959,7 @@ index 06374c8..ef83f6c 100644
              Effect::StopSkywardUpdate => self.skyward_updater.as_ref().context("Skyward is not being updated")?.stop(),
              // Logs that cannot be saved are the page's to report;
              // the recovery carries on.
-@@ -2719,6 +3355,129 @@ impl Pages<'_> {
+@@ -2719,6 +3365,129 @@ impl Pages<'_> {
              }
              Effect::EnterRecovery => self.enter_recovery()?,
              Effect::FileTransfer(on) => self.file_transfer(on, now)?,
@@ -2072,7 +2089,7 @@ index 06374c8..ef83f6c 100644
          }
          Ok(Vec::new())
      }
-@@ -3052,3 +3811,474 @@ impl Pages<'_> {
+@@ -3052,3 +3821,474 @@ impl Pages<'_> {
          Ok(())
      }
  }
