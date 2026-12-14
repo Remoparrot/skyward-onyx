@@ -1,5 +1,15 @@
+diff --git a/crates/skyward-bootimg/src/lib.rs b/crates/skyward-bootimg/src/lib.rs
+index b35dff4..8c8ebf5 100644
+--- a/crates/skyward-bootimg/src/lib.rs
++++ b/crates/skyward-bootimg/src/lib.rs
+@@ -6,4 +6,4 @@ mod image;
+ mod ramdisk;
+ 
+ pub use image::BootImage;
+-pub use ramdisk::{lz4_legacy, Entry, Ramdisk};
++pub use ramdisk::{lz4_legacy, Entry, LegacyLz4, Ramdisk};
 diff --git a/crates/skyward-bootimg/src/ramdisk.rs b/crates/skyward-bootimg/src/ramdisk.rs
-index a266fa3..a724589 100644
+index a266fa3..f7b03c6 100644
 --- a/crates/skyward-bootimg/src/ramdisk.rs
 +++ b/crates/skyward-bootimg/src/ramdisk.rs
 @@ -1,9 +1,12 @@
@@ -16,7 +26,27 @@ index a266fa3..a724589 100644
  use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
  use std::path::Path;
  use std::process::{Command, Stdio};
-@@ -122,6 +125,7 @@ impl Ramdisk {
+@@ -49,11 +52,16 @@ pub struct Ramdisk {
+ }
+ 
+ impl Ramdisk {
+-    /// Unpack an LZ4 (legacy framing) compressed newc archive, as Android
+-    /// boot images carry.
++    /// Unpack an LZ4 compressed newc archive, as Android boot images carry:
++    /// in the legacy framing the kernel reads, or in the frame framing a
++    /// tool may write.
+     pub fn decode(compressed: &[u8]) -> Result<Self> {
+         let mut cpio = Vec::new();
+-        lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
++        if compressed.starts_with(&LZ4_LEGACY_MAGIC.to_le_bytes()) {
++            LegacyLz4::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
++        } else {
++            lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
++        }
+         let mut entries = Vec::new();
+         let mut rest = Cursor::new(cpio.as_slice());
+         loop {
+@@ -122,6 +130,7 @@ impl Ramdisk {
      /// everything in it is in. Where a file is already there, the entry is
      /// made anew, where the kernel writes over it, so that a program
      /// running from that file is left alone.
@@ -24,7 +54,7 @@ index a266fa3..a724589 100644
      pub fn unpack(&self, root: &Path) -> Result<()> {
          for e in &self.entries {
              let path = root.join(&e.name);
-@@ -192,11 +196,13 @@ fn root_entry(name: &str, mode: u32, data: Vec<u8>) -> Entry {
+@@ -192,11 +201,13 @@ fn root_entry(name: &str, mode: u32, data: Vec<u8>) -> Entry {
      Entry { name: name.to_string(), mode, uid: 0, gid: 0, mtime: 0, nlink, dev: (0, 0), rdev: (0, 0), data }
  }
  
@@ -38,7 +68,7 @@ index a266fa3..a724589 100644
  fn unpack(e: &Entry, path: &Path) -> Result<()> {
      let kind = e.mode & S_IFMT;
      let mode = e.mode & 0o7777;
-@@ -243,6 +249,7 @@ fn unpack(e: &Entry, path: &Path) -> Result<()> {
+@@ -243,6 +254,7 @@ fn unpack(e: &Entry, path: &Path) -> Result<()> {
  
  /// Give `path` itself, a link or not, `mtime` as the time it was last
  /// changed and read.
@@ -46,7 +76,79 @@ index a266fa3..a724589 100644
  fn set_time(path: &Path, mtime: u32) -> Result<()> {
      let at = libc::timespec { tv_sec: mtime as libc::time_t, tv_nsec: 0 };
      let times = [at, at];
-@@ -293,7 +300,7 @@ fn lz4_tool(input: &[u8]) -> Result<Vec<u8>> {
+@@ -275,6 +287,71 @@ pub fn lz4_legacy(input: &[u8]) -> Vec<u8> {
+     out
+ }
+ 
++/// The blocks of a stream in LZ4's legacy framing, read one after another:
++/// the magic number, then each block's compressed bytes with their length
++/// before them, up to the end of the stream, or a length of zero, which ends
++/// it early.
++///
++/// `lz4_flex`'s own legacy framing refuses a compressed block larger than
++/// the 8 MiB it may unpack to, and data that does not compress comes out of
++/// a block a little larger than it went in; a stock ramdisk, which holds
++/// already-compressed programs, comes in such blocks.
++pub struct LegacyLz4<R> {
++    inner: R,
++    /// Whether the magic number has been read, checked and let go.
++    started: bool,
++    block: Vec<u8>,
++    out: Vec<u8>,
++    at: usize,
++}
++
++impl<R: Read> LegacyLz4<R> {
++    pub fn new(inner: R) -> Self {
++        LegacyLz4 { inner, started: false, block: Vec::new(), out: Vec::new(), at: 0 }
++    }
++}
++
++impl<R: Read> Read for LegacyLz4<R> {
++    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
++        use std::io::{Error, ErrorKind};
++        if !self.started {
++            let mut magic = [0u8; 4];
++            self.inner.read_exact(&mut magic)?;
++            if u32::from_le_bytes(magic) != LZ4_LEGACY_MAGIC {
++                return Err(Error::new(ErrorKind::InvalidData, "not the legacy LZ4 framing"));
++            }
++            self.started = true;
++        }
++        loop {
++            if self.at < self.out.len() {
++                let n = (self.out.len() - self.at).min(buf.len());
++                buf[..n].copy_from_slice(&self.out[self.at..self.at + n]);
++                self.at += n;
++                return Ok(n);
++            }
++            let mut len = [0u8; 4];
++            match self.inner.read_exact(&mut len) {
++                Ok(()) => {}
++                // The kernel stops at the end of the stream, with or without
++                // a block of length zero to say so.
++                Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(0),
++                Err(e) => return Err(e),
++            }
++            let len = u32::from_le_bytes(len) as usize;
++            if len == 0 {
++                return Ok(0);
++            }
++            self.block.resize(len, 0);
++            self.inner.read_exact(&mut self.block)?;
++            self.out.resize(LZ4_LEGACY_BLOCK, 0);
++            let unpacked = lz4_flex::block::decompress_into(&self.block, &mut self.out)
++                .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
++            self.out.truncate(unpacked);
++            self.at = 0;
++        }
++    }
++}
++
+ fn lz4_tool(input: &[u8]) -> Result<Vec<u8>> {
+     let mut child = Command::new("lz4")
+         .args(["-l", "-12", "--favor-decSpeed", "-c"])
+@@ -293,7 +370,7 @@ fn lz4_tool(input: &[u8]) -> Result<Vec<u8>> {
      Ok(out.stdout)
  }
  
@@ -54,6 +156,38 @@ index a266fa3..a724589 100644
 +#[cfg(all(test, unix))]
  mod tests {
      use super::*;
+ 
+@@ -342,7 +419,30 @@ mod tests {
+         assert!(packed.len() < input.len());
+         assert_eq!(unpacked_by_the_tool(&packed), input, "the reference tool reads it");
+         let mut back = Vec::new();
+-        lz4_flex::frame::FrameDecoder::new(packed.as_slice()).read_to_end(&mut back).unwrap();
++        LegacyLz4::new(packed.as_slice()).read_to_end(&mut back).unwrap();
++        assert_eq!(back, input);
++    }
++
++    #[test]
++    fn a_block_that_grows_as_it_compresses_is_read_too() {
++        // Data that does not compress comes out of a block a little larger
++        // than the 8 MiB it unpacks to, which `lz4_flex`'s frame reader takes
++        // for a block too big; a stock ramdisk of packed programs holds such
++        // blocks.
++        let mut state = 0x2545_f491_4f6c_dd1du64;
++        let input: Vec<u8> = (0..9u32 << 20)
++            .map(|_| {
++                state ^= state << 13;
++                state ^= state >> 7;
++                state ^= state << 17;
++                state as u8
++            })
++            .collect();
++        let packed = lz4_legacy(&input);
++        let first = u32::from_le_bytes(packed[4..8].try_into().unwrap()) as usize;
++        assert!(first > 8 << 20, "the first block did not grow: {first} bytes");
++        let mut back = Vec::new();
++        LegacyLz4::new(packed.as_slice()).read_to_end(&mut back).unwrap();
+         assert_eq!(back, input);
+     }
  
 diff --git a/crates/skyward-crypto/src/data.rs b/crates/skyward-crypto/src/data.rs
 index 6bbdd1c..197c724 100644
@@ -186,8 +320,26 @@ index 6bbdd1c..197c724 100644
              let value = weaver.read(*slot, &key)?;
              (crate::user::weaver_protector_secret(&stretched, &value), None)
          }
+diff --git a/crates/skyward-install/Cargo.toml b/crates/skyward-install/Cargo.toml
+index 276bb3e..0911eaf 100644
+--- a/crates/skyward-install/Cargo.toml
++++ b/crates/skyward-install/Cargo.toml
+@@ -22,6 +22,7 @@ rsa = "0.9.10"
+ sha1 = { version = "0.10.7", features = ["oid"] }
+ sha2 = { version = "0.10.9", features = ["oid"] }
+ skyward-block = { path = "../skyward-block" }
++skyward-bootimg = { path = "../skyward-bootimg" }
+ skyward-config = { path = "../skyward-config" }
+ skyward-info = { path = "../skyward-info" }
+ skyward-lp = { path = "../skyward-lp" }
+@@ -34,5 +35,4 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2
+ zstd = { version = "0.14.3", default-features = false }
+ 
+ [dev-dependencies]
+-skyward-bootimg = { path = "../skyward-bootimg" }
+ tempfile = "3.27.0"
 diff --git a/crates/skyward-install/src/image.rs b/crates/skyward-install/src/image.rs
-index a5a2a83..18b8b53 100644
+index a5a2a83..6a25ee9 100644
 --- a/crates/skyward-install/src/image.rs
 +++ b/crates/skyward-install/src/image.rs
 @@ -14,6 +14,11 @@ use std::fs::OpenOptions;
@@ -202,7 +354,22 @@ index a5a2a83..18b8b53 100644
  const BOOT_MAGIC: &[u8] = b"ANDROID!";
  const VENDOR_BOOT_MAGIC: &[u8] = b"VNDRBOOT";
  /// A dtbo image starts with this, big-endian.
-@@ -527,8 +532,15 @@ pub fn flash<R: Read + Seek>(image: &mut R, len: u64, devices: &[PathBuf], progr
+@@ -354,7 +359,13 @@ fn holds(packed: impl Read, wanted: impl Fn(&str) -> bool) -> Result<bool> {
+ fn find<T>(packed: impl Read, wanted: impl Fn(&str) -> bool, take: impl FnOnce(&mut dyn Read) -> Result<T>) -> Result<Option<T>> {
+     let mut packed = BufReader::new(packed);
+     let start = packed.fill_buf().context("read the ramdisk's first bytes")?;
+-    let mut rest: Box<dyn Read + '_> = if start.starts_with(LZ4_LEGACY) || start.starts_with(LZ4_FRAME) {
++    let mut rest: Box<dyn Read + '_> = if start.starts_with(LZ4_LEGACY) {
++        // The legacy framing is read here, not by `lz4_flex`'s frame reader:
++        // that one refuses a compressed block a little larger than the 8 MiB
++        // it unpacks to, which is what a ramdisk of already-compressed
++        // programs holds.
++        Box::new(skyward_bootimg::LegacyLz4::new(packed))
++    } else if start.starts_with(LZ4_FRAME) {
+         Box::new(lz4_flex::frame::FrameDecoder::new(packed))
+     } else if start.starts_with(GZIP) {
+         Box::new(flate2::bufread::MultiGzDecoder::new(packed))
+@@ -527,8 +538,15 @@ pub fn flash<R: Read + Seek>(image: &mut R, len: u64, devices: &[PathBuf], progr
  /// `progress` hears the bytes written and read back so far, of all.
  pub fn write<R: Read + Seek>(image: &mut R, layout: &Layout, devices: &[PathBuf], footer: bool, progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
      ensure!(!devices.is_empty(), "no partition to write");
@@ -218,7 +385,7 @@ index a5a2a83..18b8b53 100644
          let mut f = OpenOptions::new().read(true).write(true).open(path).with_context(|| format!("open {}", path.display()))?;
          let size = f.seek(SeekFrom::End(0)).with_context(|| format!("find the size of {}", path.display()))?;
          outs.push((path, f, size));
-@@ -602,6 +614,19 @@ pub fn write<R: Read + Seek>(image: &mut R, layout: &Layout, devices: &[PathBuf]
+@@ -602,6 +620,19 @@ pub fn write<R: Read + Seek>(image: &mut R, layout: &Layout, devices: &[PathBuf]
          }
          ensure!(back.finalize() == written, "{} reads back different from what was written", path.display());
      }
@@ -321,10 +488,32 @@ index 0000000..7ac1411
 +    }
 +}
 diff --git a/crates/skyward-install/src/run.rs b/crates/skyward-install/src/run.rs
-index a3bc0a9..5d50eef 100644
+index a3bc0a9..3d0eb61 100644
 --- a/crates/skyward-install/src/run.rs
 +++ b/crates/skyward-install/src/run.rs
-@@ -619,6 +619,7 @@ fn update_system<S>(ctx: &mut Context, mount: &Mount<S>, update: &Update) -> Res
+@@ -589,9 +589,13 @@ fn update_system<S>(ctx: &mut Context, mount: &Mount<S>, update: &Update) -> Res
+         }
+     }
+     ctx.send(Event::Installing { version });
++    let _ = kmsg("install: taking this recovery in memory first");
+     let kept = hold(ctx, slot)?;
++    let _ = kmsg("install: recovery held, setting the installed system's boot");
+     installed_boot_set()?;
++    let _ = kmsg("install: moving off the installed system");
+     detach_once(ctx)?;
++    let _ = kmsg("install: off the installed system");
+     // update_engine mounts /metadata itself, as in the stock recovery, keeps
+     // the update's state there, and unmounts it when done. The recovery
+     // reads the state from it read-only again afterwards.
+@@ -599,6 +603,7 @@ fn update_system<S>(ctx: &mut Context, mount: &Mount<S>, update: &Update) -> Res
+     if skyward_block::mount::is_mount_point(metadata)? {
+         skyward_block::mount::umount(metadata)?;
+     }
++    let _ = kmsg("install: starting update_engine");
+     let code = apply(ctx, mount, update);
+     if let Err(e) = remount_metadata() {
+         let _ = kmsg(&format!("install: /metadata not mounted again: {e:#}"));
+@@ -619,6 +624,7 @@ fn update_system<S>(ctx: &mut Context, mount: &Mount<S>, update: &Update) -> Res
  /// being flashed.
  fn hold(ctx: &Context, current: Slot) -> Result<Option<Kept>> {
      if !ctx.options.keep {
@@ -332,7 +521,7 @@ index a3bc0a9..5d50eef 100644
          return Ok(None);
      }
      let kept = Kept::hold(Path::new(skyward_block::BY_NAME), current).context("hold this recovery from its partition")?;
-@@ -633,7 +634,10 @@ fn hold(ctx: &Context, current: Slot) -> Result<Option<Kept>> {
+@@ -633,7 +639,10 @@ fn hold(ctx: &Context, current: Slot) -> Result<Option<Kept>> {
  /// screen how far it is and then how it went.
  fn reflash(ctx: &Context, kept: &Kept, next: Result<Slot>) {
      let slots = match next.and_then(|next| kept.wanted(next)) {
@@ -344,3 +533,23 @@ index a3bc0a9..5d50eef 100644
          Ok(slots) => slots,
          Err(e) => return ctx.send(Event::Reflashed(Reflash::Failed(format!("{e:#}")))),
      };
+diff --git a/crates/skyward-install/src/upgrade.rs b/crates/skyward-install/src/upgrade.rs
+index a146310..f8cb9ff 100644
+--- a/crates/skyward-install/src/upgrade.rs
++++ b/crates/skyward-install/src/upgrade.rs
+@@ -42,7 +42,14 @@ pub fn slots(dir: &Path, next: Slot) -> Result<Vec<Slot>> {
+         let path = image::device(dir, PARTITION, slot);
+         let mut file = File::open(&path).with_context(|| format!("open {}", path.display()))?;
+         image::drop_cache(&file).with_context(|| format!("drop the cached pages of {}", path.display()))?;
+-        if slot == next || image::is_skyward(&mut file).with_context(|| format!("look into {}", path.display()))? {
++        // A partition this build cannot read as an image holds no Skyward:
++        // whatever else has been put there, the update leaves it as it is,
++        // rather than failing over a partition it has nothing to say about.
++        let holds = image::is_skyward(&mut file).unwrap_or_else(|e| {
++            let _ = skyward_sys::kmsg(&format!("{} does not hold an image this Skyward reads: {e:#}", path.display()));
++            false
++        });
++        if slot == next || holds {
+             slots.push(slot);
+         }
+     }

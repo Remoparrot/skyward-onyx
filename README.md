@@ -1,4 +1,4 @@
-# Skyward for onyx · 红米 Turbo 4 Pro
+﻿# Skyward for onyx · 红米 Turbo 4 Pro
 
 > 把 [Skyward](https://github.com/kirklin/skyward)（Rust 从零写的第三方 recovery）移植到 **Redmi Turbo 4 Pro（onyx）**：触摸可用、`/data` 自动解密、**user 0 的 CE 存储（相册 / 微信）能用锁屏密码解开**，并补上 WLAN 自动连接、振动、recovery 锁屏（每次息屏点亮都显示滑动锁屏）、双击亮屏、Skyward 在线更新，以及 0.5.1 的一键 Root（SukiSU Nova + KernelPatch）与 WPE 浏览器（运行时首次使用下载）；只改写 recovery 分区、不动用户数据。
 
@@ -14,21 +14,21 @@
 
 | 项 | 值 |
 | --- | --- |
-| 版本 | `v0.5.1-onyx.8`（显示在「关于本机」与 `dmesg`） |
+| 版本 | `v0.5.2-onyx.9`（显示在「关于本机」与 `dmesg`） |
 | 镜像 | `recovery.img` · **104,857,600 字节**（整分区） |
-| SHA-256 | `ac9581ac9b8aea1ceed95824050e8a073ecf46546eedb656907f9b2ce551b552` |
-| ramdisk | 63,052,837 字节（LZ4） |
-| 内含 skyward | 11,907,456 字节 · `4dad37b12825dc441fc9422c95bb2b8ab0b7f856158637f39c8fc3aef7c514ac` |
-| 内含 system-init | 1,037,928 字节 · `5d616d0b8d9f9355f108b960a105818fdd51bd09a0927a0a13dd693328c3918c` |
+| SHA-256 | `0ba51817cced89109b678d393bc26cebbad081dc3493986bdb7d4481e2f0c49d` |
+| ramdisk | 63,080,069 字节（LZ4） |
+| 内含 skyward | 11,949,720 字节 · `f6e871d326c354dd9e3a8271bfd66740f6e8149d9768ba666d16f4224e625d43` |
+| 内含 system-init | 1,051,944 字节 · `5b66faf93026784898058becbd5b9ddd22c0a72e68ea835a7b9b22b9462fc3cc` |
 | 底包 | HyperOS **OS4.0.2.0.XOLCNXM**（Android 17） |
 | 原厂 recovery | 104,857,600 字节 · SHA-256 `ce53850714fe2ca9ab22600a00e71813df2775dc94244192c83a224d7ecd3357` |
-| 上游 | `kirklin/skyward` @ `43ec6da`（v0.5.1）+ 9 个补丁（编号 `0001`–`0010`，无 `0005`） |
+| 上游 | `kirklin/skyward` @ `f1a8297`（v0.5.2）+ 9 个补丁（编号 `0001`–`0010`，无 `0005`） |
 | Root 资产 | `assets/root/`：`kptools` + `kpimg` + `sukisu-nova.apk`（12,016,450 B）+ `libskyward_wpe_hook.so`（5,200 B），构建时打进 ramdisk |
-| 真机 | ⏳ **本版未在 onyx 刷入**（无设备）；同源代码在 K70 上已验证浏览器 / 一键 Root / 系统更新；onyx 最近一次真机仍是 `v0.3.1-onyx.4`（2026-11-19） |
-| 本版新增 | 浏览器顶栏按参考图重做并自动隐藏、中文拼音输入法、网页内输入直通、Root 模块管理页、引擎帧缓冲复用；**均未上机** |
+| 真机 | ⏳ **本版未在 onyx 刷入**（无设备）；0.5.2 只做了编译、补丁重放与镜像结构校验；onyx 最近一次真机仍是 `v0.3.1-onyx.4`（2026-11-19） |
+| 本版新增 | 上游 0.5.2 的 UI 重构（分栏视图、滚动与编辑、已保存网络、SNTP、亮度、重置页）随基线带入；**均未上机** |
 | 风险 | ⚠️ 需要解锁 bootloader；只刷 recovery 分区，详见[安装](docs/04-install.md)；一键 Root 会改 boot 分区，先读 [`docs/08-root.md`](docs/08-root.md) |
 
-> ⚠️ **本版未在 onyx 真机复验**：浏览器 / 一键 Root / 系统更新已在 K70（vermeer）同源验证；onyx 的镜像只做了编译与结构校验。`.3` 相对 `.2` 只改版本号来源（关于页 / Skyward 更新页改读 `[device] version`），不涉及机型相关逻辑。上机前请先读[已知问题](#已知问题摘要)，并留好原厂 recovery。
+> ⚠️ **本版未在 onyx 真机复验**：0.5.2 换了上游 UI 与运行时，onyx 只做了编译、补丁重放与镜像结构校验；WLAN / 触摸 / `/data` 解密都要上机重验。上机前请先读[已知问题](#已知问题摘要)，并留好原厂 recovery。
 >
 > **一句话结论**：不需要 weaver，也不需要 OMAPI 桥。onyx 的 user 0 有两份 protector，其中一份绑在 gatekeeper 上；weaver 不可用时回退到它，用同一个锁屏密码即可拿到合成密码（SP），解开 CE。详细原理见[设计思路](docs/05-design-notes.md)。
 
@@ -153,7 +153,7 @@ Skyward 不是 TWRP 的换皮，也不是 AOSP recovery：它用 Rust 从零写�
 git clone https://github.com/Remoparrot/skyward-onyx.git
 cd skyward-onyx
 
-# 1) 取上游 43ec6da（v0.5.1，upstream.lock）并打 9 个补丁（只需一次）
+# 1) 取上游 f1a8297（v0.5.2，upstream.lock）并打 9 个补丁（只需一次）
 scripts/bootstrap.sh
 
 # 2) 指定 NDK 并自检
@@ -168,7 +168,7 @@ scripts/build-system-init.sh
 
 # 4) 打镜像并校验
 scripts/build-image.sh
-scripts/verify-image.sh out/skyward-v0.5.1-onyx.8-OS4.0.2.0.XOLCNXM.img
+scripts/verify-image.sh out/skyward-v0.5.2-onyx.9-OS4.0.2.0.XOLCNXM.img
 ```
 
 Windows 上有三个容易踩的点，脚本已经处理：`dlltool` 的系统临时目录不可写（改用仓库内 `tmp/`）、MSYS 的 `link.exe` 遮蔽 MSVC 链接器（强制 gnu 宿主工具链）、上游 `ramdisk.rs` 里有 Unix-only 代码（补丁 0001 用 `#[cfg(unix)]` 围起来）。
@@ -181,7 +181,7 @@ Windows 上有三个容易踩的点，脚本已经处理：`dlltool` 的系统�
 
 - **发布**：[`release.yml`](.github/workflows/release.yml) 在 push `v*` tag、手动触发、或每周一定时，于 Linux runner 上从零取上游、打补丁、取原厂底包、编译、打镜像、校验并发 Release（`recovery.img`、`recovery-stock-OS4.0.2.0.XOLCNXM.img`、`SHA256SUMS`）；
 - **跟随上游**：[`sync-upstream.yml`](.github/workflows/sync-upstream.yml) 每周检查 `kirklin/skyward` 的新 Release，把 `patches/` 重放到新 commit 并跑 `cargo check`；通过就开 PR，冲突/失败就开 issue，**不自动合并**；
-- **上游 pin**：[`upstream.lock`](upstream.lock)（当前 `43ec6da` / `v0.5.1`），`scripts/bootstrap.sh` 默认读它。补丁与本锁成对更新——`sync-upstream` 工作流改锁时会重生成整套补丁，本地手工改 lock 前先 `rm -rf vendor/skyward`，否则旧工作树会把新补丁打歪。
+- **上游 pin**：[`upstream.lock`](upstream.lock)（当前 `f1a8297` / `v0.5.2`），`scripts/bootstrap.sh` 默认读它。补丁与本锁成对更新——`sync-upstream` 工作流改锁时会重生成整套补丁，本地手工改 lock 前先 `rm -rf vendor/skyward`，否则旧工作树会把新补丁打歪。
 
 工作流说明、权限、缓存与排错见 [`docs/09-ci.md`](docs/09-ci.md)。
 
@@ -243,7 +243,7 @@ out/                          本地构建输出（ignored）
 
 ## 已知问题（摘要）
 
-- **0.5.1 尚未真机刷入**：镜像 104,857,600 字节、SHA-256 `3e98fa57…d637`，只做了编译与镜像结构校验；刷前留好原厂 recovery（`recovery-stock-OS4.0.2.0.XOLCNXM.img`）。
+- **0.5.2 尚未真机刷入**：镜像 104,857,600 字节、SHA-256 `0ba51817…c49d`，只做了编译、补丁重放与镜像结构校验；onyx 最近一次真机仍是 `v0.3.1-onyx.4`（2026-11-19）。刷前留好原厂 recovery（`recovery-stock-OS4.0.2.0.XOLCNXM.img`）。
 - **一键 Root 未上真机**：boot 打补丁已在 onyx 官方 `boot.img`（从 `OS4.0.2.0.XOLCNXM` 全量包 payload 抽出）上离线走通（`kptools -d/-p/-u`，见 [`docs/08-root.md`](docs/08-root.md) 第 7 节）；真机写入、重启与 `/data/app` 安装未验证；`init_boot` 的 Unsolicited 校验是 `State::Unsupported`（reason `kernel_size=0`）。
 - **浏览器与系统更新未上机**：浏览器运行时（52,805,378 B）首次使用才下载；官方卡刷包接口与自定义源都没在设备上跑过。
 - **CI 未端到端跑通**：本机没有 GitHub Actions 执行记录，发布目前靠本地构建（见 [CI](docs/09-ci.md)）。

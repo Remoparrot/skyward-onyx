@@ -1,5 +1,5 @@
 diff --git a/crates/skyward-pack/src/main.rs b/crates/skyward-pack/src/main.rs
-index a4b9a90..2fe45be 100644
+index 29acb88..63144ae 100644
 --- a/crates/skyward-pack/src/main.rs
 +++ b/crates/skyward-pack/src/main.rs
 @@ -7,6 +7,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
@@ -52,7 +52,7 @@ index a4b9a90..2fe45be 100644
              // A stock ramdisk may run logd without any scheduling profiles,
              // and logd stops as soon as it cannot find the one it asks for.
              if rd.find(paths::TASK_PROFILES).is_none() {
-@@ -180,6 +193,7 @@ fn main() -> Result<()> {
+@@ -186,6 +199,7 @@ fn main() -> Result<()> {
                  None => Ok(()),
              }
          }
@@ -61,10 +61,10 @@ index a4b9a90..2fe45be 100644
              let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
              let partitions = if partitions.is_empty() { skyward_programs::phone::PARTITIONS.map(str::to_string).to_vec() } else { partitions };
 diff --git a/crates/skyward-preview/src/main.rs b/crates/skyward-preview/src/main.rs
-index d086e34..1111f06 100644
+index 5dd8957..fdeaa75 100644
 --- a/crates/skyward-preview/src/main.rs
 +++ b/crates/skyward-preview/src/main.rs
-@@ -855,19 +855,19 @@ fn main() -> Result<()> {
+@@ -862,19 +862,19 @@ fn main() -> Result<()> {
              skyward_online(app);
              app.skyward_checked(Ok(skyward_newest()));
              let stage = Some(SkywardStage::Download(Progress::Downloading { done: 17_104_000, total: 43_145_196 }));
@@ -87,7 +87,7 @@ index d086e34..1111f06 100644
          }),
          ("195-skyward-update-dark-latest", Screen::SkywardUpdate, true, &|app| {
              skyward_online(app);
-@@ -878,7 +878,7 @@ fn main() -> Result<()> {
+@@ -885,7 +885,7 @@ fn main() -> Result<()> {
              app.skyward_checked(Ok(skyward_newest()));
              let why = "/dev/block/by-name/recovery_a reads back different from what was written";
              let outcome = Some(SkywardEnd::WriteFailed(vec![Slot::A], why.into()));
@@ -96,7 +96,7 @@ index d086e34..1111f06 100644
          }),
          ("197-skyward-update-light-unanswered", Screen::SkywardUpdate, false, &|app| {
              skyward_online(app);
-@@ -1535,6 +1535,7 @@ fn skyward_newest() -> Newest {
+@@ -1542,6 +1542,7 @@ fn skyward_newest() -> Newest {
              link: "https://github.com/kirklin/skyward/releases/download/v0.1.4/skyward-v0.1.4-nezha-OS4.0.4.0.XPACNXM.zip".into(),
              size: 43_145_196,
              sha256: "9f6165079529418d8f6635beddfdd9abf9a70c89d69eb467a9922b0db69bfaf1".into(),
@@ -104,319 +104,40 @@ index d086e34..1111f06 100644
          }),
      }
  }
-@@ -1570,7 +1571,7 @@ fn whole_page(app: &mut App, f: &Fonts, info: &DeviceInfo) -> Canvas {
+@@ -1577,7 +1578,7 @@ fn whole_page(app: &mut App, f: &Fonts, info: &DeviceInfo) -> Canvas {
          fold.draw(&mut c, &t, &widgets::search_words(&t, f, fold.bar, fold.hint), 0.0);
      }
      if let Some(rows) = &frame.rows {
 -        let cx = Ctx { t: &t, f, info, state: &state, term: None, band: None };
-+        let cx = Ctx { t: &t, f, info, state: &state, term: None, band: None, backdrop: None };
++        let cx = Ctx { t: &t, f, info, state: &state, term: None, band: None, backdrop: None, web: None };
          for k in 0..rows.count() {
              let mut row = Canvas::new(c.w, (rows.edges[k + 1] - rows.edges[k]) as u32);
              pages::row(screen, &cx, k, &mut row);
+@@ -1600,6 +1601,7 @@ fn nezha(cfg: &DeviceConfig) -> DeviceInfo {
+     DeviceInfo {
+         model: "Xiaomi 17 Ultra by Leica".into(),
+         codename: cfg.device.codename.clone(),
++        skyward_version: cfg.device.version.clone(),
+         soc: cfg.device.soc.clone(),
+         cpu: Cpu { cores: 8, max_khz: Some(4_608_000) },
+         ram_kib: 15_472_464,
+@@ -1798,7 +1800,7 @@ fn render_tablet(out: &Path, cfg: &DeviceConfig, fonts: &Fonts, lang: Lang, pane
+     let open_sidebar = |app: &mut App, target: Screen, dark: bool, now: &mut u64| -> Result<Canvas> {
+         let mut canvas = Canvas::new(tw, th);
+         let side_t = if dark { Theme::dark(sidebar_w, th, ppd) } else { Theme::light(sidebar_w, th, ppd) };
+-        let cx = Ctx { t: &side_t, f: fonts, info: &info, state: &app.state, term: None, band: None };
++        let cx = Ctx { t: &side_t, f: fonts, info: &info, state: &app.state, term: None, band: None, backdrop: None, web: None };
+         let side_frame = pages::render(Screen::Home, &cx);
+         let hit = side_frame
+             .hits
 diff --git a/crates/skyward/src/haptics.rs b/crates/skyward/src/haptics.rs
-index 43e241f..ffc8b2e 100644
+index 43e241f..4b1b5b2 100644
 --- a/crates/skyward/src/haptics.rs
 +++ b/crates/skyward/src/haptics.rs
-@@ -1,267 +1,335 @@
--use crate::waveform::{made, scaled, share, ticks, RATE, TICKS_RATE};
--use anyhow::{anyhow, ensure, Context, Result};
--use evdev::raw_stream::RawDevice;
--use skyward_config::Strength;
--use std::fs::{self, File, OpenOptions};
--use std::io::{self, Write};
--use std::os::fd::AsRawFd;
--use std::path::PathBuf;
--use std::sync::{Arc, Mutex};
--use std::time::{Duration, Instant};
--
--// linux/input-event-codes.h
--const EV_FF: u16 = 0x15;
--const FF_PERIODIC: u16 = 0x51;
--const FF_CUSTOM: u16 = 0x5d;
--
--/// The ticks play at this share of the drive the driver gives samples at in
--/// full, whatever the slider says: the 17 Ultra's own system plays them at
--/// 3527 mV of the 8500 mV its device tree gives.
--const TICKS_STRENGTH: f32 = 0.415;
--/// How long the ticks stay loaded once their samples have run out, as the
--/// phone's own system leaves them: the motor comes to rest on its own
--/// before taking them away brakes it.
--const TICKS_REST: Duration = Duration::from_millis(40);
--
--/// The vibration motor, played through the kernel's force-feedback
--/// events. The driver fills its queue with a made click's samples as the
--/// click is loaded, refilling it for no second play, and keeps the click
--/// playing after its samples have run out, even when told to stop, until
--/// the click is taken away. So each click is loaded as it is played, at the
--/// strength the slider gives, and taken away once it has played out.
--pub struct Haptics {
--    dev: File,
--    click: Click,
--    ticks: Click,
--    strength: Strength,
--    /// Whether the driver is given the strength in the samples it plays.
--    scale_samples: bool,
--    /// The click playing, by its slot and its count, until it is taken
--    /// away; a click taken away early by the next is not taken away again.
--    playing: Arc<Mutex<Option<(i16, u64)>>>,
--    clicks: u64,
--}
--
--/// What a click is.
--enum Click {
--    /// A waveform the driver keeps, by its number. The driver says how long
--    /// it plays as it loads it.
--    Kept(i16),
--    /// Samples made at the motor's resonant frequency, which the driver
--    /// plays as they are, at `rate` a second.
--    Samples { data: Vec<i8>, rate: u32 },
--}
--
--impl Haptics {
--    /// The force-feedback device and the configured click. Loading a click
--    /// fills the driver's queue with what it plays, so the click is loaded
--    /// only as it is played.
--    pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
--        let (path, dev) = motor()?;
--        let hz = resonance(&cfg.resonance)?;
--        let click = match cfg.click {
--            Some(id) => {
--                eprintln!("haptics {}: clicks with waveform {id}, ticks made for a motor swinging at {hz} Hz", path.display());
--                Click::Kept(id)
--            }
--            None => {
--                eprintln!("haptics {}: clicks and ticks made for a motor swinging at {hz} Hz", path.display());
--                Click::Samples { data: made(hz), rate: RATE }
--            }
--        };
--        let ticks = Click::Samples { data: ticks(hz), rate: TICKS_RATE };
--        Ok(Haptics { dev, click, ticks, strength: cfg.strength, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 })
--    }
--
--    /// One short click at the strength the slider's `position` gives, after
--    /// taking away one still playing. Gives how long it plays.
--    pub fn click(&mut self, position: f32) -> Result<Duration> {
--        self.start(false, share(&self.strength, position))
--    }
--
--    /// The ticks of the screen going off, as strong as the phone's own
--    /// system plays them whatever the slider says. Gives how long they play.
--    pub fn ticks(&mut self) -> Result<Duration> {
--        self.start(true, TICKS_STRENGTH)
--    }
--
--    /// Play the ticks, or else the click, at `share` of its full strength,
--    /// after taking away what still plays.
--    fn start(&mut self, ticks: bool, share: f32) -> Result<Duration> {
--        let mut playing = self.playing.lock().expect("no thread panics while it holds the click playing");
--        if let Some((slot, _)) = playing.take() {
--            erase(&self.dev, slot).context("take away the click still playing")?;
--        }
--        let effect = if ticks { &self.ticks } else { &self.click };
--        let loaded = upload(&self.dev, effect, share, self.scale_samples).context("load the click")?;
--        play(&mut self.dev, loaded.slot).context("play the click")?;
--        self.clicks += 1;
--        let this = (loaded.slot, self.clicks);
--        *playing = Some(this);
--        drop(playing);
--        let dev = self.dev.try_clone().context("share the motor")?;
--        let length = loaded.length + if ticks { TICKS_REST } else { Duration::ZERO };
--        // Timed from now: a thread may wait a while before it first runs.
--        let until = Instant::now() + length;
--        let playing = self.playing.clone();
--        std::thread::spawn(move || {
--            std::thread::sleep(until.saturating_duration_since(Instant::now()));
--            let mut playing = playing.lock().expect("no thread panics while it holds the click playing");
--            if *playing == Some(this) {
--                *playing = None;
--                if let Err(e) = erase(&dev, this.0) {
--                    eprintln!("take away the click: {e}");
--                }
--            }
--        });
--        Ok(length)
--    }
--}
--
--/// Play the configured click once at the slider's `position`, or else the
--/// ticks of the screen going off, saying how strongly and for how long, for
--/// trying out a motor.
--pub fn probe(cfg: &skyward_config::Haptics, position: f32, ticks: bool) -> Result<()> {
--    let mut haptics = Haptics::open(cfg)?;
--    let (what, strength, length) = if ticks {
--        ("ticks", TICKS_STRENGTH, haptics.ticks()?)
--    } else {
--        ("click", share(&cfg.strength, position), haptics.click(position)?)
--    };
--    // Once it has played out, what played goes with the device as the
--    // command ends.
--    std::thread::sleep(length);
--    println!("played the {what} at {strength:.3} of the full strength, {} ms long", length.as_millis());
--    Ok(())
--}
--
--/// The first input device under /dev/input that takes periodic
--/// force-feedback effects, opened for writing.
--fn motor() -> Result<(PathBuf, File)> {
--    for (path, dev) in evdev::raw_stream::enumerate() {
--        if takes_periodic(&dev) {
--            let file = OpenOptions::new().read(true).write(true).open(&path).with_context(|| format!("open {}", path.display()))?;
--            return Ok((path, file));
--        }
--    }
--    Err(anyhow!("no input device takes force-feedback effects"))
--}
--
--fn takes_periodic(dev: &RawDevice) -> bool {
--    dev.supported_ff().is_some_and(|ff| ff.contains(evdev::FFEffectCode::FF_PERIODIC))
--}
--
--/// The motor's resonant frequency in hertz, from the file the driver says
--/// it in, in tenths of a hertz.
--fn resonance(file: &str) -> Result<f32> {
--    let text = fs::read_to_string(file).with_context(|| format!("read {file}"))?;
--    let tenths: u32 = text.split_whitespace().next().and_then(|n| n.parse().ok()).with_context(|| format!("{file} holds {text:?}"))?;
--    ensure!(tenths > 0, "{file} says the motor swings at 0 Hz");
--    Ok(tenths as f32 / 10.0)
--}
--
--/// A click as the driver loaded it: the slot the kernel keeps it in, and
--/// how long it plays.
--struct Loaded {
--    slot: i16,
--    length: Duration,
--}
--
--/// Samples handed to the driver to play as they are, as its
--/// `custom_fifo_data` lays them out.
--#[repr(C)]
--struct Samples {
--    /// Unused by the driver.
--    index: u32,
--    length: u32,
--    rate: u32,
--    data: *const i8,
--}
--
--/// Load `click` at `share` of its full strength as a custom periodic
--/// effect in a slot of its own. The driver drives the motor at the click's
--/// highest voltage times the magnitude; where it is given the strength in
--/// the samples it plays, `scale_samples`, they are made that share of
--/// themselves and the magnitude is the full one.
--fn upload(dev: &File, click: &Click, share: f32, scale_samples: bool) -> Result<Loaded> {
--    let share = share.clamp(0.0, 1.0);
--    // Kept until the driver has copied what the effect points to.
--    let lighter = match click {
--        Click::Samples { data, .. } if scale_samples => Some(scaled(data, share)),
--        _ => None,
--    };
--    // The driver tells the two kinds apart by the length in bytes of what
--    // the effect points to, and loads nothing for any other length, though
--    // the upload still succeeds. For a waveform it keeps it reads the
--    // waveform's number from the first of three values and writes how long
--    // it plays into the other two, in whole seconds and then milliseconds.
--    let mut kept: [i16; 3] = [0; 3];
--    let mut samples = Samples { index: 0, length: 0, rate: RATE, data: std::ptr::null() };
--    let (len, data) = match click {
--        Click::Kept(id) => {
--            kept[0] = *id;
--            (std::mem::size_of_val(&kept), kept.as_mut_ptr())
--        }
--        Click::Samples { data, rate } => {
--            samples.length = u32::try_from(data.len())?;
--            samples.rate = *rate;
--            samples.data = lighter.as_deref().unwrap_or(data).as_ptr();
--            (std::mem::size_of::<Samples>(), (&mut samples as *mut Samples).cast::<i16>())
--        }
--    };
--    let periodic = libc::ff_periodic_effect {
--        waveform: FF_CUSTOM,
--        period: 0,
--        magnitude: if lighter.is_some() { i16::MAX } else { (share * f32::from(i16::MAX)).round() as i16 },
--        offset: 0,
--        phase: 0,
--        envelope: libc::ff_envelope { attack_length: 0, attack_level: 0, fade_length: 0, fade_level: 0 },
--        custom_len: len as u32,
--        custom_data: data,
--    };
--    let mut effect = libc::ff_effect {
--        type_: FF_PERIODIC,
--        id: -1,
--        direction: 0,
--        trigger: libc::ff_trigger { button: 0, interval: 0 },
--        replay: libc::ff_replay { length: 0, delay: 0 },
--        u: [0; 4],
--    };
--    // The union holds the periodic effect; it is exactly as large.
--    const _: () = assert!(std::mem::size_of::<libc::ff_periodic_effect>() == std::mem::size_of::<[u64; 4]>());
--    effect.u = unsafe { std::mem::transmute::<libc::ff_periodic_effect, [u64; 4]>(periodic) };
--    // EVIOCSFF: _IOW('E', 0x80, struct ff_effect)
--    let size = std::mem::size_of::<libc::ff_effect>() as u32;
--    let request = (1u32 << 30) | (size << 16) | (u32::from(b'E') << 8) | 0x80;
--    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, &mut effect) } < 0 {
--        return Err(io::Error::last_os_error().into());
--    }
--    let length = match click {
--        Click::Kept(id) => {
--            let [_, seconds, millis] = kept;
--            let length = Duration::from_secs(u64::try_from(seconds)?) + Duration::from_millis(u64::try_from(millis)?);
--            ensure!(!length.is_zero(), "the driver loaded waveform {id} without saying how long it plays");
--            length
--        }
--        // The queue is full before the samples start playing.
--        Click::Samples { data, rate } => Duration::from_secs_f64(data.len() as f64 / f64::from(*rate)),
--    };
--    Ok(Loaded { slot: effect.id, length })
--}
--
--/// Start the loaded effect in slot `id`.
--fn play(dev: &mut File, id: i16) -> io::Result<()> {
--    let event = libc::input_event { time: libc::timeval { tv_sec: 0, tv_usec: 0 }, type_: EV_FF, code: id as u16, value: 1 };
--    let bytes = unsafe { std::slice::from_raw_parts((&event as *const libc::input_event).cast::<u8>(), std::mem::size_of::<libc::input_event>()) };
--    dev.write_all(bytes)
--}
--
--/// Take the effect in slot `id` away, which stops it for good.
--fn erase(dev: &File, id: i16) -> io::Result<()> {
--    // EVIOCRMFF: _IOW('E', 0x81, int)
--    let request = (1u32 << 30) | ((std::mem::size_of::<libc::c_int>() as u32) << 16) | (u32::from(b'E') << 8) | 0x81;
--    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, libc::c_int::from(id)) } < 0 {
--        return Err(io::Error::last_os_error());
--    }
--    Ok(())
--}
-+use crate::waveform::{made, scaled, share, ticks, RATE, TICKS_RATE};
-+use anyhow::{anyhow, ensure, Context, Result};
-+use evdev::raw_stream::RawDevice;
-+use skyward_config::Strength;
-+use std::fs::{self, File, OpenOptions};
-+use std::io::{self, Write};
-+use std::os::fd::AsRawFd;
-+use std::path::PathBuf;
-+use std::sync::{Arc, Mutex};
-+use std::time::{Duration, Instant};
-+
-+// linux/input-event-codes.h
-+const EV_FF: u16 = 0x15;
-+const FF_PERIODIC: u16 = 0x51;
-+const FF_CUSTOM: u16 = 0x5d;
-+
-+/// The ticks play at this share of the drive the driver gives samples at in
-+/// full, whatever the slider says: the 17 Ultra's own system plays them at
-+/// 3527 mV of the 8500 mV its device tree gives.
-+const TICKS_STRENGTH: f32 = 0.415;
-+/// How long the ticks stay loaded once their samples have run out, as the
-+/// phone's own system leaves them: the motor comes to rest on its own
-+/// before taking them away brakes it.
-+const TICKS_REST: Duration = Duration::from_millis(40);
-+
-+/// The vibration motor, played through the kernel's force-feedback
-+/// events. The driver fills its queue with a made click's samples as the
-+/// click is loaded, refilling it for no second play, and keeps the click
-+/// playing after its samples have run out, even when told to stop, until
-+/// the click is taken away. So each click is loaded as it is played, at the
-+/// strength the slider gives, and taken away once it has played out.
-+pub struct Haptics {
+@@ -30,10 +30,23 @@ const TICKS_REST: Duration = Duration::from_millis(40);
+ /// the click is taken away. So each click is loaded as it is played, at the
+ /// strength the slider gives, and taken away once it has played out.
+ pub struct Haptics {
 +    backend: Backend,
 +    strength: Strength,
 +}
@@ -431,17 +152,17 @@ index 43e241f..ffc8b2e 100644
 +}
 +
 +struct Ff {
-+    dev: File,
-+    click: Click,
-+    ticks: Click,
-+    /// Whether the driver is given the strength in the samples it plays.
-+    scale_samples: bool,
-+    /// The click playing, by its slot and its count, until it is taken
-+    /// away; a click taken away early by the next is not taken away again.
-+    playing: Arc<Mutex<Option<(i16, u64)>>>,
-+    clicks: u64,
-+}
-+
+     dev: File,
+     click: Click,
+     ticks: Click,
+-    strength: Strength,
+     /// Whether the driver is given the strength in the samples it plays.
+     scale_samples: bool,
+     /// The click playing, by its slot and its count, until it is taken
+@@ -42,6 +55,14 @@ pub struct Haptics {
+     clicks: u64,
+ }
+ 
 +/// The driver's own switch, and the files that set what it plays.
 +struct Sysfs {
 +    activate: PathBuf,
@@ -450,100 +171,70 @@ index 43e241f..ffc8b2e 100644
 +    gain: PathBuf,
 +}
 +
-+/// What a click is.
-+enum Click {
-+    /// A waveform the driver keeps, by its number. The driver says how long
-+    /// it plays as it loads it.
-+    Kept(i16),
-+    /// Samples made at the motor's resonant frequency, which the driver
-+    /// plays as they are, at `rate` a second.
-+    Samples { data: Vec<i8>, rate: u32 },
-+}
-+
-+impl Haptics {
+ /// What a click is.
+ enum Click {
+     /// A waveform the driver keeps, by its number. The driver says how long
+@@ -53,10 +74,16 @@ enum Click {
+ }
+ 
+ impl Haptics {
+-    /// The force-feedback device and the configured click. Loading a click
+-    /// fills the driver's queue with what it plays, so the click is loaded
+-    /// only as it is played.
 +    /// The motor and the configured click. Loading a click fills the
 +    /// driver's queue with what it plays, so the click is loaded only as it
 +    /// is played. A motor the driver plays through its own switch is set up
 +    /// from the files the configuration names instead.
-+    pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
+     pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
 +        if let Some(activate) = &cfg.activate {
 +            let sysfs = Sysfs::open(activate, cfg)?;
 +            eprintln!("haptics {}: the driver's own switch", activate);
 +            return Ok(Haptics { backend: Backend::Sysfs(sysfs), strength: cfg.strength });
 +        }
-+        let (path, dev) = motor()?;
-+        let hz = resonance(&cfg.resonance)?;
-+        let click = match cfg.click {
-+            Some(id) => {
-+                eprintln!("haptics {}: clicks with waveform {id}, ticks made for a motor swinging at {hz} Hz", path.display());
-+                Click::Kept(id)
-+            }
-+            None => {
-+                eprintln!("haptics {}: clicks and ticks made for a motor swinging at {hz} Hz", path.display());
-+                Click::Samples { data: made(hz), rate: RATE }
-+            }
-+        };
-+        let ticks = Click::Samples { data: ticks(hz), rate: TICKS_RATE };
+         let (path, dev) = motor()?;
+         let hz = resonance(&cfg.resonance)?;
+         let click = match cfg.click {
+@@ -70,21 +97,33 @@ impl Haptics {
+             }
+         };
+         let ticks = Click::Samples { data: ticks(hz), rate: TICKS_RATE };
+-        Ok(Haptics { dev, click, ticks, strength: cfg.strength, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 })
 +        let strength = cfg.strength;
 +        Ok(Haptics {
 +            backend: Backend::Ff(Ff { dev, click, ticks, scale_samples: cfg.scale_samples, playing: Arc::new(Mutex::new(None)), clicks: 0 }),
 +            strength,
 +        })
-+    }
-+
-+    /// One short click at the strength the slider's `position` gives, after
-+    /// taking away one still playing. Gives how long it plays.
-+    pub fn click(&mut self, position: f32) -> Result<Duration> {
+     }
+ 
+     /// One short click at the strength the slider's `position` gives, after
+     /// taking away one still playing. Gives how long it plays.
+     pub fn click(&mut self, position: f32) -> Result<Duration> {
+-        self.start(false, share(&self.strength, position))
 +        match &mut self.backend {
 +            Backend::Ff(ff) => ff.start(false, share(&self.strength, position)),
 +            Backend::Sysfs(sysfs) => sysfs.play(share(&self.strength, position), false),
 +        }
-+    }
-+
-+    /// The ticks of the screen going off, as strong as the phone's own
-+    /// system plays them whatever the slider says. Gives how long they play.
-+    pub fn ticks(&mut self) -> Result<Duration> {
+     }
+ 
+     /// The ticks of the screen going off, as strong as the phone's own
+     /// system plays them whatever the slider says. Gives how long they play.
+     pub fn ticks(&mut self) -> Result<Duration> {
+-        self.start(true, TICKS_STRENGTH)
 +        match &mut self.backend {
 +            Backend::Ff(ff) => ff.start(true, TICKS_STRENGTH),
 +            Backend::Sysfs(sysfs) => sysfs.play(1.0, true),
 +        }
-+    }
+     }
 +}
-+
+ 
 +impl Ff {
-+    /// Play the ticks, or else the click, at `share` of its full strength,
-+    /// after taking away what still plays.
-+    fn start(&mut self, ticks: bool, share: f32) -> Result<Duration> {
-+        let mut playing = self.playing.lock().expect("no thread panics while it holds the click playing");
-+        if let Some((slot, _)) = playing.take() {
-+            erase(&self.dev, slot).context("take away the click still playing")?;
-+        }
-+        let effect = if ticks { &self.ticks } else { &self.click };
-+        let loaded = upload(&self.dev, effect, share, self.scale_samples).context("load the click")?;
-+        play(&mut self.dev, loaded.slot).context("play the click")?;
-+        self.clicks += 1;
-+        let this = (loaded.slot, self.clicks);
-+        *playing = Some(this);
-+        drop(playing);
-+        let dev = self.dev.try_clone().context("share the motor")?;
-+        let length = loaded.length + if ticks { TICKS_REST } else { Duration::ZERO };
-+        // Timed from now: a thread may wait a while before it first runs.
-+        let until = Instant::now() + length;
-+        let playing = self.playing.clone();
-+        std::thread::spawn(move || {
-+            std::thread::sleep(until.saturating_duration_since(Instant::now()));
-+            let mut playing = playing.lock().expect("no thread panics while it holds the click playing");
-+            if *playing == Some(this) {
-+                *playing = None;
-+                if let Err(e) = erase(&dev, this.0) {
-+                    eprintln!("take away the click: {e}");
-+                }
-+            }
-+        });
-+        Ok(length)
-+    }
-+}
-+
+     /// Play the ticks, or else the click, at `share` of its full strength,
+     /// after taking away what still plays.
+     fn start(&mut self, ticks: bool, share: f32) -> Result<Duration> {
+@@ -118,6 +157,35 @@ impl Haptics {
+     }
+ }
+ 
 +impl Sysfs {
 +    fn open(activate: &str, cfg: &skyward_config::Haptics) -> Result<Sysfs> {
 +        let path = |which: &Option<String>, name: &str| -> Result<PathBuf> {
@@ -573,155 +264,194 @@ index 43e241f..ffc8b2e 100644
 +    }
 +}
 +
-+/// Play the configured click once at the slider's `position`, or else the
-+/// ticks of the screen going off, saying how strongly and for how long, for
-+/// trying out a motor.
-+pub fn probe(cfg: &skyward_config::Haptics, position: f32, ticks: bool) -> Result<()> {
-+    let mut haptics = Haptics::open(cfg)?;
-+    let (what, strength, length) = if ticks {
-+        ("ticks", TICKS_STRENGTH, haptics.ticks()?)
-+    } else {
-+        ("click", share(&cfg.strength, position), haptics.click(position)?)
-+    };
-+    // Once it has played out, what played goes with the device as the
-+    // command ends.
-+    std::thread::sleep(length);
-+    println!("played the {what} at {strength:.3} of the full strength, {} ms long", length.as_millis());
-+    Ok(())
-+}
+ /// Play the configured click once at the slider's `position`, or else the
+ /// ticks of the screen going off, saying how strongly and for how long, for
+ /// trying out a motor.
+diff --git a/crates/skyward/src/input.rs b/crates/skyward/src/input.rs
+index 4a9d65c..8080090 100644
+--- a/crates/skyward/src/input.rs
++++ b/crates/skyward/src/input.rs
+@@ -14,6 +14,9 @@ use std::path::PathBuf;
+ pub enum Event {
+     /// A touch and when the panel reported it, on [`monotonic_ms`]'s clock.
+     Touch(Touch, u64),
++    /// A touch of a finger beyond the first, which only the browser's page
++    /// takes: the finger, the touch, and when the panel reported it.
++    Finger(u8, Touch, u64),
+     /// A button going down, or coming back up.
+     Key(Key, bool),
+ }
+@@ -52,10 +55,14 @@ fn gone(e: &io::Error) -> bool {
+     e.raw_os_error() == Some(libc::ENODEV)
+ }
+ 
+-/// Slot 0's value of a multitouch axis. The kernel keeps multitouch values
++/// How many fingers are followed: the browser's page carries two, one for
++/// each thumb of a pinch, and the pages take the first.
++const FINGERS: usize = 2;
 +
-+/// The first input device under /dev/input that takes periodic
-+/// force-feedback effects, opened for writing.
-+fn motor() -> Result<(PathBuf, File)> {
-+    for (path, dev) in evdev::raw_stream::enumerate() {
-+        if takes_periodic(&dev) {
-+            let file = OpenOptions::new().read(true).write(true).open(&path).with_context(|| format!("open {}", path.display()))?;
-+            return Ok((path, file));
-+        }
++/// A slot's value of a multitouch axis. The kernel keeps multitouch values
+ /// per slot, apart from the axis state the ABS queries return, and hands
+ /// them out through EVIOCGMTSLOTS: the axis code, then one value per slot.
+-fn slot0_value(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Result<i32> {
++fn slot_value(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize, slot: usize) -> io::Result<i32> {
+     let mut buf = vec![0i32; 1 + slots];
+     buf[0] = i32::from(axis.0);
+     // _IOC(_IOC_READ, 'E', 0x0a, size)
+@@ -63,11 +70,11 @@ fn slot0_value(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Res
+     if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, buf.as_mut_ptr()) } < 0 {
+         return Err(io::Error::last_os_error());
+     }
+-    Ok(buf[1])
++    Ok(buf[1 + slot])
+ }
+ 
+-/// The direct-touch panel. Only the first finger is followed (multitouch
+-/// protocol B, slot 0).
++/// The direct-touch panel. The first two fingers are followed (multitouch
++/// protocol B, slots 0 and 1).
+ struct Panel {
+     dev: RawDevice,
+     path: PathBuf,
+@@ -75,10 +82,10 @@ struct Panel {
+     y_range: (i32, i32),
+     slots: usize,
+     slot: i32,
+-    down: bool,
+-    was_down: bool,
+-    raw: (i32, i32),
+-    moved: bool,
++    down: [bool; FINGERS],
++    was_down: [bool; FINGERS],
++    raw: [(i32, i32); FINGERS],
++    moved: [bool; FINGERS],
+     /// The kernel dropped events that were not read in time; what arrives
+     /// up to the next report is incomplete.
+     dropped: bool,
+@@ -108,25 +115,43 @@ impl Panel {
+             return Err(io::Error::last_os_error()).context("stamp touch events with the monotonic clock");
+         }
+         set_nonblocking(dev.as_raw_fd()).context("make touch non-blocking")?;
+-        let mut panel =
+-            Panel { dev, path, x_range, y_range, slots, slot: 0, down: false, was_down: false, raw: (0, 0), moved: false, dropped: false };
++        let mut panel = Panel {
++            dev,
++            path,
++            x_range,
++            y_range,
++            slots,
++            slot: 0,
++            down: [false; FINGERS],
++            was_down: [false; FINGERS],
++            raw: [(0, 0); FINGERS],
++            moved: [false; FINGERS],
++            dropped: false,
++        };
+         // The kernel drops a position equal to the one a slot already holds,
+         // so a touch landing where the last one lifted carries no position;
+         // start from what the panel holds now.
+         panel.resync().context("read the touch state")?;
+-        eprintln!("touch {:?}: x {:?} y {:?}, {slots} slots, slot 0 at {:?}", panel.dev.name().unwrap_or("?"), x_range, y_range, panel.raw);
++        eprintln!("touch {:?}: x {:?} y {:?}, {slots} slots, slot 0 at {:?}", panel.dev.name().unwrap_or("?"), x_range, y_range, panel.raw[0]);
+         Ok(panel)
+     }
+ 
+-    /// Read the current slot and slot 0's finger back from the panel.
++    /// The finger a slot is, while it is one this panel follows.
++    fn finger(&self) -> Option<usize> {
++        usize::try_from(self.slot).ok().filter(|&i| i < FINGERS)
 +    }
-+    Err(anyhow!("no input device takes force-feedback effects"))
-+}
 +
-+fn takes_periodic(dev: &RawDevice) -> bool {
-+    dev.supported_ff().is_some_and(|ff| ff.contains(evdev::FFEffectCode::FF_PERIODIC))
-+}
-+
-+/// The motor's resonant frequency in hertz, from the file the driver says
-+/// it in, in tenths of a hertz.
-+fn resonance(file: &str) -> Result<f32> {
-+    let text = fs::read_to_string(file).with_context(|| format!("read {file}"))?;
-+    let tenths: u32 = text.split_whitespace().next().and_then(|n| n.parse().ok()).with_context(|| format!("{file} holds {text:?}"))?;
-+    ensure!(tenths > 0, "{file} says the motor swings at 0 Hz");
-+    Ok(tenths as f32 / 10.0)
-+}
-+
-+/// A click as the driver loaded it: the slot the kernel keeps it in, and
-+/// how long it plays.
-+struct Loaded {
-+    slot: i16,
-+    length: Duration,
-+}
-+
-+/// Samples handed to the driver to play as they are, as its
-+/// `custom_fifo_data` lays them out.
-+#[repr(C)]
-+struct Samples {
-+    /// Unused by the driver.
-+    index: u32,
-+    length: u32,
-+    rate: u32,
-+    data: *const i8,
-+}
-+
-+/// Load `click` at `share` of its full strength as a custom periodic
-+/// effect in a slot of its own. The driver drives the motor at the click's
-+/// highest voltage times the magnitude; where it is given the strength in
-+/// the samples it plays, `scale_samples`, they are made that share of
-+/// themselves and the magnitude is the full one.
-+fn upload(dev: &File, click: &Click, share: f32, scale_samples: bool) -> Result<Loaded> {
-+    let share = share.clamp(0.0, 1.0);
-+    // Kept until the driver has copied what the effect points to.
-+    let lighter = match click {
-+        Click::Samples { data, .. } if scale_samples => Some(scaled(data, share)),
-+        _ => None,
-+    };
-+    // The driver tells the two kinds apart by the length in bytes of what
-+    // the effect points to, and loads nothing for any other length, though
-+    // the upload still succeeds. For a waveform it keeps it reads the
-+    // waveform's number from the first of three values and writes how long
-+    // it plays into the other two, in whole seconds and then milliseconds.
-+    let mut kept: [i16; 3] = [0; 3];
-+    let mut samples = Samples { index: 0, length: 0, rate: RATE, data: std::ptr::null() };
-+    let (len, data) = match click {
-+        Click::Kept(id) => {
-+            kept[0] = *id;
-+            (std::mem::size_of_val(&kept), kept.as_mut_ptr())
++    /// Read every slot's finger back from the panel.
+     fn resync(&mut self) -> io::Result<()> {
+         self.slot = self.dev.get_abs_state()?[usize::from(AbsoluteAxisCode::ABS_MT_SLOT.0)].value;
+-        self.down = slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, self.slots)? >= 0;
+-        self.raw = (
+-            slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_X, self.slots)?,
+-            slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_Y, self.slots)?,
+-        );
+-        self.moved = true;
++        for i in 0..FINGERS {
++            self.down[i] = slot_value(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, self.slots, i)? >= 0;
++            self.raw[i] = (
++                slot_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_X, self.slots, i)?,
++                slot_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_Y, self.slots, i)?,
++            );
++            self.moved[i] = true;
 +        }
-+        Click::Samples { data, rate } => {
-+            samples.length = u32::try_from(data.len())?;
-+            samples.rate = *rate;
-+            samples.data = lighter.as_deref().unwrap_or(data).as_ptr();
-+            (std::mem::size_of::<Samples>(), (&mut samples as *mut Samples).cast::<i16>())
-+        }
-+    };
-+    let periodic = libc::ff_periodic_effect {
-+        waveform: FF_CUSTOM,
-+        period: 0,
-+        magnitude: if lighter.is_some() { i16::MAX } else { (share * f32::from(i16::MAX)).round() as i16 },
-+        offset: 0,
-+        phase: 0,
-+        envelope: libc::ff_envelope { attack_length: 0, attack_level: 0, fade_length: 0, fade_level: 0 },
-+        custom_len: len as u32,
-+        custom_data: data,
-+    };
-+    let mut effect = libc::ff_effect {
-+        type_: FF_PERIODIC,
-+        id: -1,
-+        direction: 0,
-+        trigger: libc::ff_trigger { button: 0, interval: 0 },
-+        replay: libc::ff_replay { length: 0, delay: 0 },
-+        u: [0; 4],
-+    };
-+    // The union holds the periodic effect; it is exactly as large.
-+    const _: () = assert!(std::mem::size_of::<libc::ff_periodic_effect>() == std::mem::size_of::<[u64; 4]>());
-+    effect.u = unsafe { std::mem::transmute::<libc::ff_periodic_effect, [u64; 4]>(periodic) };
-+    // EVIOCSFF: _IOW('E', 0x80, struct ff_effect)
-+    let size = std::mem::size_of::<libc::ff_effect>() as u32;
-+    let request = (1u32 << 30) | (size << 16) | (u32::from(b'E') << 8) | 0x80;
-+    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, &mut effect) } < 0 {
-+        return Err(io::Error::last_os_error().into());
-+    }
-+    let length = match click {
-+        Click::Kept(id) => {
-+            let [_, seconds, millis] = kept;
-+            let length = Duration::from_secs(u64::try_from(seconds)?) + Duration::from_millis(u64::try_from(millis)?);
-+            ensure!(!length.is_zero(), "the driver loaded waveform {id} without saying how long it plays");
-+            length
-+        }
-+        // The queue is full before the samples start playing.
-+        Click::Samples { data, rate } => Duration::from_secs_f64(data.len() as f64 / f64::from(*rate)),
-+    };
-+    Ok(Loaded { slot: effect.id, length })
-+}
-+
-+/// Start the loaded effect in slot `id`.
-+fn play(dev: &mut File, id: i16) -> io::Result<()> {
-+    let event = libc::input_event { time: libc::timeval { tv_sec: 0, tv_usec: 0 }, type_: EV_FF, code: id as u16, value: 1 };
-+    let bytes = unsafe { std::slice::from_raw_parts((&event as *const libc::input_event).cast::<u8>(), std::mem::size_of::<libc::input_event>()) };
-+    dev.write_all(bytes)
-+}
-+
-+/// Take the effect in slot `id` away, which stops it for good.
-+fn erase(dev: &File, id: i16) -> io::Result<()> {
-+    // EVIOCRMFF: _IOW('E', 0x81, int)
-+    let request = (1u32 << 30) | ((std::mem::size_of::<libc::c_int>() as u32) << 16) | (u32::from(b'E') << 8) | 0x81;
-+    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, libc::c_int::from(id)) } < 0 {
-+        return Err(io::Error::last_os_error());
-+    }
-+    Ok(())
-+}
+         Ok(())
+     }
+ 
+@@ -147,27 +172,52 @@ impl Panel {
+                     let time = e.as_ref().time;
+                     let at = time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
+                     let span = |r: (i32, i32)| (r.1 - r.0).max(1) as f32;
+-                    let x = (self.raw.0 - self.x_range.0) as f32 / span(self.x_range) * w;
+-                    let y = (self.raw.1 - self.y_range.0) as f32 / span(self.y_range) * h;
+-                    match (self.was_down, self.down) {
+-                        (false, true) => out.push(Event::Touch(Touch::Down(x, y), at)),
+-                        (true, true) if self.moved => out.push(Event::Touch(Touch::Move(x, y), at)),
+-                        (true, false) => out.push(Event::Touch(Touch::Up, at)),
+-                        _ => {}
++                    let point = |i: usize| {
++                        (
++                            (self.raw[i].0 - self.x_range.0) as f32 / span(self.x_range) * w,
++                            (self.raw[i].1 - self.y_range.0) as f32 / span(self.y_range) * h,
++                        )
++                    };
++                    // The fingers are the slots that are down, in slot order:
++                    // the first is the one the pages take, the second goes
++                    // to the browser's page.
++                    let now_down: Vec<usize> = (0..FINGERS).filter(|&i| self.down[i]).collect();
++                    let was_down: Vec<usize> = (0..FINGERS).filter(|&i| self.was_down[i]).collect();
++                    for finger in 0..FINGERS {
++                        let (was, now) = (was_down.get(finger).copied(), now_down.get(finger).copied());
++                        let ev = match (was, now) {
++                            (None, Some(i)) => Touch::Down(point(i).0, point(i).1),
++                            (Some(i), Some(j)) if i != j || self.moved[j] => Touch::Move(point(j).0, point(j).1),
++                            (Some(_), None) => Touch::Up,
++                            _ => continue,
++                        };
++                        if finger == 0 {
++                            out.push(Event::Touch(ev, at));
++                        } else {
++                            out.push(Event::Finger(finger as u8, ev, at));
++                        }
+                     }
+                     self.was_down = self.down;
+-                    self.moved = false;
++                    self.moved = [false; FINGERS];
+                 }
+                 _ if self.dropped => {}
+                 EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => self.slot = v,
+-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) if self.slot == 0 => self.down = v >= 0,
+-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) if self.slot == 0 => {
+-                    self.raw.0 = v;
+-                    self.moved = true;
++                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) => {
++                    if let Some(i) = self.finger() {
++                        self.down[i] = v >= 0;
++                    }
+                 }
+-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) if self.slot == 0 => {
+-                    self.raw.1 = v;
+-                    self.moved = true;
++                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) => {
++                    if let Some(i) = self.finger() {
++                        self.raw[i].0 = v;
++                        self.moved[i] = true;
++                    }
++                }
++                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) => {
++                    if let Some(i) = self.finger() {
++                        self.raw[i].1 = v;
++                        self.moved[i] = true;
++                    }
+                 }
+                 _ => {}
+             }
 diff --git a/crates/skyward/src/main.rs b/crates/skyward/src/main.rs
-index 3415161..db6026c 100644
+index 81bd240..dfdcbac 100644
 --- a/crates/skyward/src/main.rs
 +++ b/crates/skyward/src/main.rs
 @@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
@@ -890,7 +620,40 @@ index 3415161..db6026c 100644
              // The programs the recovery service started for the phone's
              // keys are read from the partitions again, as it read them;
              // where they do not show, it started none.
-@@ -828,7 +950,14 @@ fn recovery() -> Result<()> {
+@@ -776,6 +898,17 @@ fn recovery() -> Result<()> {
+         std::fs::create_dir_all(skyward_sys::RUN).with_context(|| format!("make {}", skyward_sys::RUN))?;
+         std::fs::set_permissions(skyward_sys::RUN, std::fs::Permissions::from_mode(0o755))
+             .with_context(|| format!("open {} to the recovery's other users", skyward_sys::RUN))?;
++        // A panic ends the process here, and init starts it again without
++        // any way to read what went wrong: keep the message where a reboot
++        // does not take it and where the kernel log holds it too.
++        std::panic::set_hook(Box::new(|info| {
++            use std::io::Write;
++            let message = format!("skyward panic: {info}");
++            let _ = skyward_sys::kmsg(&message);
++            if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open("/skyward/run/panic.log") {
++                let _ = writeln!(log, "{message}");
++            }
++        }));
+         skyward_sys::keep_log(Path::new(skyward_sys::LOG))?;
+         // A recovery that ended with a function of its own in the port took
+         // the port with it; going through "none" takes that function off.
+@@ -790,10 +923,13 @@ fn recovery() -> Result<()> {
+             bcb::clear(&misc)?;
+         }
+         let cfg = DeviceConfig::load(Path::new("/").join(ramdisk::CONFIG))?;
++        // The version the build was packed as, which is the device's own:
++        // the crate's version says nothing of the phone it runs on.
++        let version = if cfg.device.version.is_empty() { skyward_info::VERSION } else { &cfg.device.version };
+         skyward_sys::kmsg(&format!(
+             "{} {} recovery up, misc command {:?} args {:?}, asking for {:?}",
+             cfg.device.codename,
+-            skyward_info::VERSION,
++            version,
+             message.command,
+             message.args,
+             request.work
+@@ -847,7 +983,14 @@ fn recovery() -> Result<()> {
                  programs.extend(prepare(&cfg, booted_slot()?)?);
              }
              let root = Path::new("/");
@@ -1007,7 +770,7 @@ index 8410434..a2d9d90 100644
      file.sync_all().with_context(|| format!("write {WRITING}"))?;
      fs::rename(WRITING, FILE).with_context(|| format!("move {WRITING} over {FILE}"))?;
 diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
-index 06374c8..269b57f 100644
+index 06374c8..48f169e 100644
 --- a/crates/skyward/src/ui.rs
 +++ b/crates/skyward/src/ui.rs
 @@ -1,4 +1,5 @@
@@ -1082,7 +845,24 @@ index 06374c8..269b57f 100644
          let keys = match c.lock {
              Lock::PATTERN => Keys::Pattern,
              Lock::PIN => Keys::Digits,
-@@ -1060,6 +1066,93 @@ fn downloaded(release: &Release) -> PathBuf {
+@@ -1020,10 +1026,15 @@ fn set_slot(slot: skyward_vab::Slot) -> Result<skyward_vab::BootSlots, String> {
+ /// and the booted slot's partitions come off.
+ fn detach(services: Vec<Service>) -> Detach {
+     Box::new(move || {
++        let _ = skyward_sys::kmsg("install: moving off the installed system");
+         let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
+         let mounted = skyward_vab::mounted_partitions(slot)?;
++        let _ = skyward_sys::kmsg(&format!("install: locking the files the phone runs off {}", mounted.len()));
+         let busy = services::pin(&services, &mounted)?;
+-        skyward_vab::release_partitions(slot, &busy)
++        let _ = skyward_sys::kmsg(&format!("install: locking done, busy {busy:?}"));
++        let released = skyward_vab::release_partitions(slot, &busy);
++        let _ = skyward_sys::kmsg(&format!("install: partitions released: {}", if released.is_ok() { "yes" } else { "no" }));
++        released
+     })
+ }
+ 
+@@ -1060,6 +1071,93 @@ fn downloaded(release: &Release) -> PathBuf {
      Path::new(skyward_crypto::data::SDCARD).join(DOWNLOADS).join(&release.name)
  }
  
@@ -1176,7 +956,7 @@ index 06374c8..269b57f 100644
  /// What internal storage holds of `release`'s full package; nothing while it
  /// cannot be read.
  fn have(app: &App, release: &Release) -> Have {
-@@ -1112,6 +1205,9 @@ fn job_end(end: filework::End) -> JobEnd {
+@@ -1112,6 +1210,9 @@ fn job_end(end: filework::End) -> JobEnd {
  pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, request: bcb::Request, start: Screen, dump: Option<&Path>) -> Result<()> {
      let mut pages = Pages::open(cfg, programs, font, mono, request, start, dump)?;
      pages.begin()?;
@@ -1186,7 +966,7 @@ index 06374c8..269b57f 100644
      // The phone sleeps while its screen is off and nothing needs it awake.
      let sleeper = Sleeper::start()?;
      // A uevent may be a charger or a computer attached or taken away: the
-@@ -1122,6 +1218,65 @@ pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, r
+@@ -1122,6 +1223,65 @@ pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, r
      }
  }
  
@@ -1252,7 +1032,7 @@ index 06374c8..269b57f 100644
  /// The pages, and all the loop that runs them holds from one turn to the
  /// next: the panel and what is drawn on it, what the phone tells of
  /// itself, the request from misc, and the work under way, each on a thread
-@@ -1164,8 +1319,6 @@ struct Pages<'a> {
+@@ -1164,8 +1324,6 @@ struct Pages<'a> {
      /// Whether the panel's frame memory has been blacked out for an off
      /// panel; cleared once a real frame is shown again.
      blanked: bool,
@@ -1261,7 +1041,7 @@ index 06374c8..269b57f 100644
      /// Started for fastboot, the port goes to the phone's own fastbootd. The
      /// page says whether it came up and how far a computer has the port;
      /// why it did not come up goes to the kernel log and on screen.
-@@ -1188,6 +1341,9 @@ struct Pages<'a> {
+@@ -1188,6 +1346,9 @@ struct Pages<'a> {
      leave: Target,
      leave_at: Option<u64>,
      installer: Option<Installer>,
@@ -1271,7 +1051,7 @@ index 06374c8..269b57f 100644
      /// The install the system asked for, until the data partition it is in
      /// opens, or the user whose own files hold it unlocks them.
      pending: Option<Pending>,
-@@ -1235,6 +1391,39 @@ struct Pages<'a> {
+@@ -1235,6 +1396,39 @@ struct Pages<'a> {
      /// Asking GitHub for Skyward's newest release, and updating to it.
      skyward_checker: Option<updates::Worker>,
      skyward_updater: Option<updates::Worker>,
@@ -1311,7 +1091,7 @@ index 06374c8..269b57f 100644
      /// The terminal page's shell, from when the page first asks for one.
      shell: Option<pty::Shell>,
      /// The USB drive plugged in, looked for each second.
-@@ -1417,7 +1606,6 @@ impl<'a> Pages<'a> {
+@@ -1417,7 +1611,6 @@ impl<'a> Pages<'a> {
              read_at,
              asked: None,
              blanked: false,
@@ -1319,7 +1099,7 @@ index 06374c8..269b57f 100644
              fastboot,
              port_at,
              transfer,
-@@ -1428,6 +1616,7 @@ impl<'a> Pages<'a> {
+@@ -1428,6 +1621,7 @@ impl<'a> Pages<'a> {
              leave_at: None,
              request,
              installer: None,
@@ -1327,7 +1107,7 @@ index 06374c8..269b57f 100644
              pending: None,
              rescue_leaves: None,
              eraser: None,
-@@ -1450,6 +1639,23 @@ impl<'a> Pages<'a> {
+@@ -1450,6 +1644,23 @@ impl<'a> Pages<'a> {
              downloader: None,
              skyward_checker: None,
              skyward_updater: None,
@@ -1351,7 +1131,7 @@ index 06374c8..269b57f 100644
              shell: None,
              plugged: None,
              seen: None,
-@@ -1573,6 +1779,27 @@ impl<'a> Pages<'a> {
+@@ -1573,6 +1784,27 @@ impl<'a> Pages<'a> {
              });
              self.wlan = Some(wlan::Worker::start(w.clone(), modules, libraries, self.servers.clone())?);
          }
@@ -1379,7 +1159,7 @@ index 06374c8..269b57f 100644
          self.scanned_at = Instant::now();
          self.app.state.update_server = cfg.update.is_some();
          self.drive_at = Instant::now();
-@@ -1604,6 +1831,11 @@ impl<'a> Pages<'a> {
+@@ -1604,6 +1836,11 @@ impl<'a> Pages<'a> {
              self.app.set_fastboot(running, link);
              self.port_at = Instant::now();
          }
@@ -1391,7 +1171,7 @@ index 06374c8..269b57f 100644
          let (lit, shown) = self.show(now)?;
          self.wait(sleeper, uevents, now, lit, shown)?;
          let now = monotonic_ms();
-@@ -1635,6 +1867,11 @@ impl<'a> Pages<'a> {
+@@ -1635,6 +1872,11 @@ impl<'a> Pages<'a> {
          self.updates_told(now)?;
          self.skyward_told(now)?;
          self.decrypt_told(now)?;
@@ -1403,7 +1183,7 @@ index 06374c8..269b57f 100644
          self.shell_told()?;
          self.take_in(drive_told, now)?;
          self.offer_storage(now)
-@@ -1725,8 +1962,27 @@ impl<'a> Pages<'a> {
+@@ -1725,8 +1967,27 @@ impl<'a> Pages<'a> {
              if self.app.take_dirty() || !self.surface.is_on() {
                  let t0 = Instant::now();
                  self.app.compose(&mut self.screen, &self.fonts, &self.info, &self.shown_clock, now);
@@ -1432,7 +1212,7 @@ index 06374c8..269b57f 100644
                  if let Some(path) = self.dump {
                      fs::write(path, &self.screen.data).with_context(|| format!("write {}", path.display()))?;
                  }
-@@ -1753,18 +2009,11 @@ impl<'a> Pages<'a> {
+@@ -1753,18 +2014,11 @@ impl<'a> Pages<'a> {
              // Lit, a panel that came on again switches to its fastest
              // refresh.
              self.surface.speed_up()?;
@@ -1455,7 +1235,7 @@ index 06374c8..269b57f 100644
          Ok((panel.is_some(), shown))
      }
  
-@@ -1780,9 +2029,15 @@ impl<'a> Pages<'a> {
+@@ -1780,9 +2034,15 @@ impl<'a> Pages<'a> {
          // gets at least a millisecond.
          let floor = if shown { 0 } else { 1 };
          let until_due = self.app.deadline(now).map(|d| d.saturating_sub(now) as i32);
@@ -1474,7 +1254,7 @@ index 06374c8..269b57f 100644
          sleeper.allow(self.may_sleep()?);
          let mut fds = vec![self.inputs.fd(), uevents.fd(), sleeper.fd()];
          if let Some(i) = &self.installer {
-@@ -1833,6 +2088,11 @@ impl<'a> Pages<'a> {
+@@ -1833,6 +2093,11 @@ impl<'a> Pages<'a> {
          if let Some(s) = &self.systems_worker {
              fds.push(s.fd());
          }
@@ -1486,7 +1266,7 @@ index 06374c8..269b57f 100644
          fds.push(self.readings.fd());
          wait(&fds, timeout)
      }
-@@ -1924,6 +2184,18 @@ impl Pages<'_> {
+@@ -1924,6 +2189,18 @@ impl Pages<'_> {
                  Told::Reboot(target) => self.rescue_leaves = Some(rescue_target(target)),
                  _ => {}
              }
@@ -1505,7 +1285,7 @@ index 06374c8..269b57f 100644
              self.app.install(ev, now);
              if finished {
                  self.installer = None;
-@@ -2367,6 +2639,14 @@ impl Pages<'_> {
+@@ -2367,6 +2644,14 @@ impl Pages<'_> {
                  self.closed = opening.closed;
                  show_closed(&mut self.app, &self.closed)?;
                  follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
@@ -1520,7 +1300,7 @@ index 06374c8..269b57f 100644
              }
              decrypt::Ended::Opened(Err(why)) => {
                  skyward_sys::kmsg(&format!("the data partition stays closed: {why}"))?;
-@@ -2382,6 +2662,9 @@ impl Pages<'_> {
+@@ -2382,6 +2667,9 @@ impl Pages<'_> {
              decrypt::Ended::Unlocked(Ok(still)) => {
                  self.closed = still;
                  show_closed(&mut self.app, &self.closed)?;
@@ -1530,7 +1310,7 @@ index 06374c8..269b57f 100644
              }
              decrypt::Ended::Unlocked(Err(why)) => {
                  skyward_sys::kmsg(&format!("what was entered did not open the user's files: {why}"))?;
-@@ -2412,6 +2695,121 @@ impl Pages<'_> {
+@@ -2412,6 +2700,121 @@ impl Pages<'_> {
          Ok(())
      }
  
@@ -1652,7 +1432,13 @@ index 06374c8..269b57f 100644
      /// What the terminal's shell wrote, and its end.
      fn shell_told(&mut self) -> Result<()> {
          let Some(sh) = &mut self.shell else { return Ok(()) };
-@@ -2495,12 +2893,165 @@ impl Pages<'_> {
+@@ -2490,17 +2893,171 @@ impl Pages<'_> {
+                     answer(asked, self.fastboot)
+                 }
+                 Incoming::Input(Event::Touch(t, at)) => self.app.touch(t, &self.fonts, at),
++                Incoming::Input(Event::Finger(id, t, at)) => self.app.finger(id, t, at),
+                 Incoming::Input(Event::Key(k, true)) => self.app.key(k, now),
+                 Incoming::Input(Event::Key(k, false)) => self.app.key_up(k, now),
              };
              // What the pages ask for in answer to the work done goes on
              // after it.
@@ -1822,7 +1608,7 @@ index 06374c8..269b57f 100644
          Ok(())
      }
  
-@@ -2561,6 +3112,10 @@ impl Pages<'_> {
+@@ -2561,6 +3118,10 @@ impl Pages<'_> {
              }
              Effect::Cancel => self.cancel_install(now)?,
              Effect::ReadMounts => self.app.set_mounts(self.mounts()),
@@ -1833,7 +1619,7 @@ index 06374c8..269b57f 100644
              Effect::ReadSlots => self.app.set_boot_slots(read_slots()),
              Effect::SetSlot(slot) => self.app.slot_switched(set_slot(slot), now),
              Effect::ReadSystems => self.systems()?.send(systems::Task::Read),
-@@ -2583,6 +3138,56 @@ impl Pages<'_> {
+@@ -2583,6 +3144,56 @@ impl Pages<'_> {
                  }
              }
              Effect::InstallSystem { size } => self.installer.as_ref().context("no installer holds a system")?.install_system(size),
@@ -1890,7 +1676,7 @@ index 06374c8..269b57f 100644
              // The decrypt page shows meanwhile that the work is
              // under way, and takes nothing more until it is done.
              Effect::OpenData => {
-@@ -2641,13 +3246,47 @@ impl Pages<'_> {
+@@ -2641,13 +3252,47 @@ impl Pages<'_> {
                  wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0 })
              }
              Effect::LeaveWlan => wlan_worker(&self.wlan)?.send(wlan::Command::Leave),
@@ -1939,7 +1725,7 @@ index 06374c8..269b57f 100644
                  self.skyward_checker = Some(updates::Worker::start(task, self.servers.clone())?);
              }
              // The zip goes into the recovery's own folder, which is
-@@ -2656,11 +3295,18 @@ impl Pages<'_> {
+@@ -2656,11 +3301,18 @@ impl Pages<'_> {
              Effect::UpdateSkyward(build) => {
                  ensure!(self.skyward_updater.is_none(), "Skyward is being updated already");
                  ensure!(self.installer.is_none(), "an installer is running already");
@@ -1959,7 +1745,7 @@ index 06374c8..269b57f 100644
              Effect::StopSkywardUpdate => self.skyward_updater.as_ref().context("Skyward is not being updated")?.stop(),
              // Logs that cannot be saved are the page's to report;
              // the recovery carries on.
-@@ -2719,6 +3365,129 @@ impl Pages<'_> {
+@@ -2719,6 +3371,129 @@ impl Pages<'_> {
              }
              Effect::EnterRecovery => self.enter_recovery()?,
              Effect::FileTransfer(on) => self.file_transfer(on, now)?,
@@ -2089,7 +1875,7 @@ index 06374c8..269b57f 100644
          }
          Ok(Vec::new())
      }
-@@ -3052,3 +3821,474 @@ impl Pages<'_> {
+@@ -3052,3 +3827,474 @@ impl Pages<'_> {
          Ok(())
      }
  }
@@ -2647,10 +2433,10 @@ index b5f0dae..27f262e 100644
          let next = skyward_vab::boot::next_slot().context("ask which slot starts next")?;
          Ok((image, upgrade::slots(dir, next)?))
 diff --git a/crates/skyward/src/wlan.rs b/crates/skyward/src/wlan.rs
-index 734a499..9d2b1ec 100644
+index fa5613c..e754bc5 100644
 --- a/crates/skyward/src/wlan.rs
 +++ b/crates/skyward/src/wlan.rs
-@@ -97,6 +97,23 @@ pub struct Worker {
+@@ -100,6 +100,23 @@ pub struct Worker {
      worker: worker::Worker<Report>,
  }
  
@@ -2674,7 +2460,7 @@ index 734a499..9d2b1ec 100644
  impl Worker {
      /// Start the thread, with the WLAN off. `modules` are the folders the
      /// driver's modules are found in, `libraries` the bundle of the vendor
-@@ -484,6 +501,7 @@ impl Station {
+@@ -487,6 +504,7 @@ impl Station {
              self.cfg.interface, lease.address, lease.mask, lease.router, lease.seconds, lease.renew
          ));
          *self.servers.lock().expect("the DNS servers are not held by a thread that panicked") = lease.dns.clone();
@@ -2682,29 +2468,23 @@ index 734a499..9d2b1ec 100644
          let mut link = Link::new(&lease, r.mac);
          // An address kept keeps how far its network was found to reach; a
          // new one has it looked at.
-@@ -640,7 +658,20 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
-             thread::sleep(Duration::from_millis(100));
+@@ -651,8 +669,13 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
+     loop {
+         match iface::set_up(&cfg.interface, true) {
+             Ok(()) => return Ok(()),
+-            Err(e) if !still_coming_up(&e) || Instant::now() >= until => return Err(e),
+-            Err(_) => thread::sleep(INTERFACE_POLL),
++            Err(e) if !still_coming_up(&e) || Instant::now() >= until => {
++                return Err(e).with_context(|| format!("bring {} up", cfg.interface));
++            }
++            Err(e) => {
++                skyward_sys::kmsg(&format!("the WLAN interface is not ready yet: {e:#}"))?;
++                thread::sleep(INTERFACE_POLL);
++            }
          }
      }
--    iface::set_up(&cfg.interface, true)
-+    // The interface appears before the driver has finished bringing the
-+    // chip up, and setting it up meanwhile is answered EBUSY; it is tried
-+    // until the driver takes it.
-+    let until = Instant::now() + Duration::from_secs(10);
-+    loop {
-+        match iface::set_up(&cfg.interface, true) {
-+            Ok(()) => return Ok(()),
-+            Err(e) if Instant::now() < until => {
-+                skyward_sys::kmsg(&format!("the WLAN interface is not ready yet: {e:#}"))?;
-+                thread::sleep(Duration::from_millis(200));
-+            }
-+            Err(e) => return Err(e).with_context(|| format!("bring {} up", cfg.interface)),
-+        }
-+    }
  }
- 
- /// Put a file the driver asks for where the firmware loader looks. One the
-@@ -672,6 +703,21 @@ fn place(file: &Firmware) -> Result<()> {
+@@ -692,6 +715,21 @@ fn place(file: &Firmware) -> Result<()> {
      }
  }
  
@@ -2726,7 +2506,7 @@ index 734a499..9d2b1ec 100644
  /// Start the supplicant on the interface, and wait for its control socket.
  fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
      let home = Path::new(HOME);
-@@ -681,8 +727,29 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
+@@ -701,8 +739,29 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
      std::os::unix::fs::chown(&sockets, Some(WIFI), Some(WIFI)).with_context(|| format!("give {} to the supplicant", sockets.display()))?;
      fs::set_permissions(&sockets, fs::Permissions::from_mode(0o770)).with_context(|| format!("keep {} to the supplicant", sockets.display()))?;
      let settings = home.join("wpa_supplicant.conf");
@@ -2758,7 +2538,7 @@ index 734a499..9d2b1ec 100644
      fs::set_permissions(&settings, fs::Permissions::from_mode(0o644)).with_context(|| format!("open {} to the supplicant", settings.display()))?;
      let socket = sockets.join(&cfg.interface);
      // One an earlier run left would answer nothing.
-@@ -693,16 +760,23 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
+@@ -713,16 +772,23 @@ fn start_supplicant(cfg: &Config, libraries: Option<&Path>) -> Result<Child> {
      if let Some(dir) = libraries {
          path.push(dir.to_string_lossy().into_owned());
      }

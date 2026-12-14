@@ -2162,7 +2162,7 @@ index 0000000..9ceb4d4
 +}
 diff --git a/crates/skyward-browser/src/runtime.rs b/crates/skyward-browser/src/runtime.rs
 new file mode 100644
-index 0000000..99b578d
+index 0000000..986dbb3
 --- /dev/null
 +++ b/crates/skyward-browser/src/runtime.rs
 @@ -0,0 +1,867 @@
@@ -4180,10 +4180,10 @@ index bd849fc..0b378e9 100644
  zip = { version = "8.6.0", default-features = false }
 diff --git a/crates/skyward/src/browser.rs b/crates/skyward/src/browser.rs
 new file mode 100644
-index 0000000..039a0bb
+index 0000000..612811c
 --- /dev/null
 +++ b/crates/skyward/src/browser.rs
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,464 @@
 +//! The browser engine, and the runtime package it runs from.
 +//!
 +//! The engine is a WPE WebKit built for the recovery's own libraries, and it
@@ -4635,11 +4635,18 @@ index 0000000..039a0bb
 +}
 +
 +/// The names the Adreno driver asks the firmware loader for.
++///
++/// The shader engine's `_sqe.fw` and management unit's `_gmu.bin` were the
++/// whole list on the GPUs of the first devices; the newer ones (gen80000 and
++/// on) also ask for an `_aqe.fw`, and every generation's `_zap.` image is
++/// worth having: without it the driver takes the path up, but a later stage
++/// fails or the node stops opening.
 +fn is_gpu_firmware(name: &str) -> bool {
 +    name.ends_with("_sqe.fw")
++        || name.ends_with("_aqe.fw")
 +        || name.starts_with("gmu_gen")
 +        || name.ends_with("_gmu.bin")
-+        || (name.starts_with('a') && name.contains("_zap."))
++        || name.contains("_zap.")
 +}
 diff --git a/tools/aera-repack/README.md b/tools/aera-repack/README.md
 new file mode 100644
